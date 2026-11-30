@@ -1,30 +1,27 @@
 // domain/value-objects/FixpointsConversion.ts
+// 500 pts = ₦1,000, 1,000 pts = ₦2,000 (₦2 per point), redeemed in blocks of 500.
+import { FIXPOINTS } from "./walletRules";
+
 export class FixpointsConversion {
-  private static readonly CONVERSION_RATES = {
-    TIER_500: { points: 500, naira: 1000 },
-    TIER_1000: { points: 1000, naira: 2000 },
-  };
-
   static convertToNaira(points: number): number {
-    if (points < 500) return 0;
+    return points * FIXPOINTS.NAIRA_PER_POINT;
+  }
 
-    if (points >= 1000) {
-      return Math.floor(points / 1000) * this.CONVERSION_RATES.TIER_1000.naira;
-    } else {
-      return Math.floor(points / 500) * this.CONVERSION_RATES.TIER_500.naira;
-    }
+  // Largest amount redeemable right now (rounded down to a 500-pt block)
+  static redeemablePoints(points: number): number {
+    return Math.floor(points / FIXPOINTS.REDEEM_STEP) * FIXPOINTS.REDEEM_STEP;
   }
 
   static getRequiredPoints(nairaAmount: number): number | null {
-    if (nairaAmount >= 2000 && nairaAmount % 2000 === 0) {
-      return (nairaAmount / 2000) * 1000; // 1000 points per 2000 naira
-    } else if (nairaAmount >= 1000 && nairaAmount % 1000 === 0) {
-      return (nairaAmount / 1000) * 500; // 500 points per 1000 naira
-    }
-    return null; // Invalid conversion
+    const points = nairaAmount / FIXPOINTS.NAIRA_PER_POINT;
+    return this.isValidRedemption(points) ? points : null;
   }
 
   static isValidRedemption(points: number): boolean {
-    return points >= 1000 && points % 500 === 0;
+    return (
+      Number.isInteger(points) &&
+      points >= FIXPOINTS.REDEEM_STEP &&
+      points % FIXPOINTS.REDEEM_STEP === 0
+    );
   }
 }

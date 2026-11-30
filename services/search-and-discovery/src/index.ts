@@ -11,6 +11,7 @@ import {
 
 import { ArtisanEventsHandler } from "./events/handlers/artisanEventHandler";
 import { ServiceEventsHandler } from "./events/handlers/serviceEventHandler";
+import { ensureSearchIndexes } from "./infrastructure/persistence/ensureSearchIndexes";
 
 if (!process.env.JWT_KEY) {
   throw new Error("JWT SECRET must be defined");
@@ -26,6 +27,12 @@ const start = async (): Promise<void> => {
 
   await connectDB();
   await connectRedis();
+
+  // Build/refresh the search indexes (idempotent). Non-fatal: if it fails,
+  // the regex fallback still answers searches, just slower.
+  await ensureSearchIndexes().catch((err) =>
+    console.error("⚠️ ensureSearchIndexes failed:", err.message),
+  );
 
   const server = app.listen(4003, () => {
     console.log("search service is running on port 4003");

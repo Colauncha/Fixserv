@@ -13,7 +13,19 @@ import {
 import { AuthService } from "../../application/services/authService";
 import { JwtTokenService } from "../../infrastructure/services/jwtTokenService";
 import { EmailService } from "../../infrastructure/services/emailServiceImpls";
-import { CertificateType } from "../../domain/value-objects/certificate";
+import { CertificateType, DocumentKind } from "../../domain/value-objects/certificate";
+import {
+  buildDocumentMeta,
+  parseDocumentKind,
+} from "../../domain/value-objects/verification";
+import { WorkshopService } from "../../application/services/workshopService";
+
+const UPLOAD_FOLDERS: Record<DocumentKind, string> = {
+  [DocumentKind.SKILL]: "fixserv/artisan_certificates",
+  [DocumentKind.GOVERNMENT_ID]: "fixserv/artisan_verification/id",
+  [DocumentKind.WORKSHOP_PHOTO]: "fixserv/artisan_verification/workshop",
+  [DocumentKind.PROOF_OF_ADDRESS]: "fixserv/artisan_verification/address",
+};
 import {
   cleanupTempFile,
   uploadToCloudinary,
@@ -43,7 +55,7 @@ export const uploadCertificates = async (req: Request, res: Response) => {
   }
 
   // Verify user is an artisan
-  const user = await authService.findUserById(artisanId);
+  const user = await authService.findUserById(artisanId, "ARTISAN");
   if (user.role !== "ARTISAN") {
     throw new BadRequestError("Only artisans can upload certificates");
   }
@@ -125,7 +137,7 @@ export const uploadCertificates = async (req: Request, res: Response) => {
 
     // Invalidate cache and get fresh data
     await authService.invalidateUserCache(artisanId);
-    const freshUser = await authService.findUserById(artisanId);
+    const freshUser = await authService.findUserById(artisanId, "ARTISAN");
 
     // Notify admin (optional - you can implement this later)
     // await emailService.notifyAdminOfPendingCertificates(artisanId, uploadedCertificates.length);
@@ -164,7 +176,7 @@ export const uploadCertificates = async (req: Request, res: Response) => {
     );
   }
 
-  const user = await authService.findUserById(artisanId);
+  const user = await authService.findUserById(artisanId, "ARTISAN");
   if (user.role !== "ARTISAN") {
     throw new BadRequestError("Only artisans can upload certificates");
   }
@@ -243,7 +255,7 @@ export const uploadCertificates = async (req: Request, res: Response) => {
   }
 
   await authService.invalidateUserCache(artisanId);
-  const freshUser = await authService.findUserById(artisanId);
+  const freshUser = await authService.findUserById(artisanId, "ARTISAN");
 
   res.status(200).json({
     success: true,
@@ -264,7 +276,7 @@ export const uploadCertificates = async (req: Request, res: Response) => {
     );
   }
 
-  const user = await authService.findUserById(artisanId);
+  const user = await authService.findUserById(artisanId, "ARTISAN");
   if (user.role !== "ARTISAN") {
     throw new BadRequestError("Only artisans can upload certificates");
   }
@@ -277,6 +289,12 @@ export const uploadCertificates = async (req: Request, res: Response) => {
 
   if (files.length > 5) {
     throw new BadRequestError("Maximum 5 certificates can be uploaded at once");
+  }
+
+  // kind: SKILL (default) | GOVERNMENT_ID | WORKSHOP_PHOTO | PROOF_OF_ADDRESS
+  const kind = parseDocumentKind(req.body.kind);
+  if (kind !== DocumentKind.SKILL) {
+    return uploadVerificationDocument(req, res, artisanId, kind, files);
   }
 
   let names: string[] = [];
@@ -322,16 +340,81 @@ export const uploadCertificates = async (req: Request, res: Response) => {
     uploadedCertificates.push(certificate);
   }
 
-  await authService.invalidateUserCache(artisanId);
-  const freshUser = await authService.findUserById(artisanId);
+  const { verification } = await WorkshopService.refresh(artisanId);
+  const freshUser = await authService.findUserById(artisanId, "ARTISAN");
 
   res.status(200).json({
     success: true,
     message: `${uploadedCertificates.length} certificate(s) uploaded successfully`,
     certificates: uploadedCertificates,
+    verification,
     user: freshUser.toJSON(),
   });
 };
+
+/**
+ * ID / workshop photo / proof of address: one file per request. It replaces
+ * the previous document of the same kind (and photo slot).
+ * Extra multipart fields:
+ *   GOVERNMENT_ID:    idType = NIN_SLIP | NIN_CARD | VOTERS_CARD | DRIVERS_LICENCE | INTERNATIONAL_PASSPORT
+ *   WORKSHOP_PHOTO:   slot = FRONT | INSIDE, takenAt (ISO), latitude, longitude  (camera only)
+ *   PROOF_OF_ADDRESS: docType = SHOP_RENT_RECEIPT | UTILITY_BILL | MARKET_ASSOCIATION_CARD | BUSINESS_REGISTRATION,
+ *                     issuedAt (date printed on the document, last 6 months)
+ */
+async function uploadVerificationDocument(
+  req: Request,
+  res: Response,
+  artisanId: string,
+  kind: DocumentKind,
+  files: Express.Multer.File[],
+) {
+  if (files.length !== 1) {
+    throw new BadRequestError("Upload one file at a time for this document");
+  }
+  const file = files[0];
+  const isPDF = file.mimetype === "application/pdf";
+
+  // Validate everything before uploading anything
+  const pin = await WorkshopService.getPin(artisanId);
+  const { name, meta } = buildDocumentMeta(kind, req.body, file, pin);
+  const replaces = await WorkshopService.documentsReplacedBy(artisanId, kind, meta);
+
+  const fileUrl = await uploadToCloudinary(file, {
+    folder: UPLOAD_FOLDERS[kind],
+    resourceType: isPDF ? "raw" : "image",
+    maxFileSizeMB: isPDF ? 10 : 5,
+    ...(!isPDF && {
+      transformation: [
+        { width: 1600, crop: "limit" },
+        { quality: "auto:good" },
+        { fetch_format: "auto" },
+      ],
+    }),
+  });
+
+  const document = {
+    id: uuidv4(),
+    kind,
+    meta,
+    name,
+    fileUrl,
+    fileType: isPDF ? CertificateType.PDF : CertificateType.IMAGE,
+    uploadedAt: new Date(),
+    status: "PENDING",
+  };
+  await userRepository.addCertificate(artisanId, document);
+  await WorkshopService.removeDocuments(artisanId, replaces);
+
+  const { verification } = await WorkshopService.refresh(artisanId);
+  res.status(200).json({
+    success: true,
+    message: replaces.length
+      ? `${name} replaced and sent for review`
+      : `${name} uploaded and sent for review`,
+    document,
+    verification,
+  });
+}
 
 /**
  * Delete a certificate
@@ -352,9 +435,9 @@ export const deleteCertificate = async (req: Request, res: Response) => {
   try {
     await userRepository.removeCertificate(artisanId, certificateId);
 
-    // Invalidate cache and get fresh data
-    await authService.invalidateUserCache(artisanId);
-    const freshUser = await authService.findUserById(artisanId);
+    // Recompute workshop status (this also clears the user cache)
+    await WorkshopService.refresh(artisanId);
+    const freshUser = await authService.findUserById(artisanId, "ARTISAN");
 
     res.status(200).json({
       success: true,
@@ -375,16 +458,22 @@ export const getArtisanCertificates = async (req: Request, res: Response) => {
   const artisanId = req.params.id;
 
   try {
-    const user = await authService.findUserById(artisanId);
+    const user = await authService.findUserById(artisanId, "ARTISAN");
 
     if (user.role !== "ARTISAN") {
       throw new BadRequestError("User is not an artisan");
     }
-    // FIX: Use getCertificates() method instead of accessing certificates directly
-    const certificates = user.getCertificates();
+    // Owner/admin see every document + the verification checklist.
+    // Everyone else sees skill certificates only (never ID or workshop docs).
+    const viewer = req.currentUser!;
+    const isOwnerOrAdmin = viewer.id === artisanId || viewer.role === "ADMIN";
+    const certificates = user
+      .getCertificates()
+      .filter((cert) => isOwnerOrAdmin || cert.kind === DocumentKind.SKILL);
 
     // Convert to JSON format
     const certificatesJSON = certificates.map((cert) => cert.toJSON());
+    const owner = isOwnerOrAdmin ? await WorkshopService.getForOwner(artisanId) : null;
 
     // Count by status
     const pendingCount = certificatesJSON.filter(
@@ -405,6 +494,8 @@ export const getArtisanCertificates = async (req: Request, res: Response) => {
       approvedCount,
       rejectedCount,
       certificates: certificatesJSON,
+      // "Verification" screen (owner/admin only)
+      ...(owner && { verification: owner.verification, workshop: owner.workshop }),
     });
   } catch (error: any) {
     console.error("Error fetching certificates:", error);
@@ -441,7 +532,7 @@ export const reviewCertificate = async (req: Request, res: Response) => {
 
     // Invalidate cache and get fresh data
     await authService.invalidateUserCache(artisanId);
-    const freshUser = await authService.findUserById(artisanId);
+    const freshUser = await authService.findUserById(artisanId, "ARTISAN");
 
     // Send notification to artisan (optional)
     // await emailService.notifyArtisanOfCertificateReview(
@@ -465,6 +556,7 @@ export const reviewCertificate = async (req: Request, res: Response) => {
             userId: artisanId,
             certificateId,
             certificateName: reviewedCertificate?.name ?? "Certificate",
+            kind: reviewedCertificate?.kind ?? "SKILL",
             approvedBy: adminId,
             approvedAt: new Date(),
           },
@@ -473,14 +565,21 @@ export const reviewCertificate = async (req: Request, res: Response) => {
         // 2. Also trigger artisan verification bonus in wallet-service
         //    An artisan is "verified" the moment their FIRST certificate
         //    is approved. The wallet-service handler guards against double-awarding.
-        await eventBus.publish("user_events", {
-          eventName: "ArtisanVerifiedEvent",
-          payload: {
-            userId: artisanId,
-            certificateId,
-            verifiedAt: new Date(),
-          },
-        });
+        // Only a skill certificate or an ID makes the artisan "verified"
+        // (workshop photos / proof of address do not).
+        if (
+          reviewedCertificate?.kind === DocumentKind.SKILL ||
+          reviewedCertificate?.kind === DocumentKind.GOVERNMENT_ID
+        ) {
+          await eventBus.publish("user_events", {
+            eventName: "ArtisanVerifiedEvent",
+            payload: {
+              userId: artisanId,
+              certificateId,
+              verifiedAt: new Date(),
+            },
+          });
+        }
         console.log(
           `📢 CertificateApprovedEvent + ArtisanVerifiedEvent emitted for artisan ${artisanId}`,
         );
@@ -505,6 +604,7 @@ export const reviewCertificate = async (req: Request, res: Response) => {
             userId: artisanId,
             certificateId,
             certificateName: reviewedCertificate?.name ?? "Certificate",
+            kind: reviewedCertificate?.kind ?? "SKILL",
             rejectionReason,
             rejectedBy: adminId,
             rejectedAt: new Date(),
@@ -529,9 +629,13 @@ export const reviewCertificate = async (req: Request, res: Response) => {
       console.error("Failed to emit certificate review event:", eventError);
     }
 
+    // The workshop becomes VERIFIED when its last missing approval lands
+    const { verification } = await WorkshopService.refresh(artisanId);
+
     res.status(200).json({
       success: true,
-      message: `Certificate ${status.toLowerCase()} successfully`,
+      message: `${reviewedCertificate?.name ?? "Certificate"} ${status.toLowerCase()} successfully`,
+      verification,
       user: freshUser.toJSON(),
     });
   } catch (error: any) {
@@ -547,6 +651,8 @@ export const reviewCertificate = async (req: Request, res: Response) => {
 export const getPendingCertificates = async (req: Request, res: Response) => {
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 10;
+  // optional ?kind=SKILL|GOVERNMENT_ID|WORKSHOP_PHOTO|PROOF_OF_ADDRESS
+  const kindFilter = req.query.kind ? parseDocumentKind(req.query.kind) : null;
 
   try {
     const result = await userRepository.getArtisansWithPendingCertificates(
@@ -558,18 +664,22 @@ export const getPendingCertificates = async (req: Request, res: Response) => {
     const artisansWithCertificates = result.artisans.map((artisan) => {
       const artisanJSON = artisan.toJSON();
       const pendingCertificates = (artisanJSON.certificates || []).filter(
-        (cert: any) => cert.status === "PENDING",
+        (cert: any) =>
+          cert.status === "PENDING" &&
+          (!kindFilter || (cert.kind ?? "SKILL") === kindFilter),
       );
 
       return {
         artisanId: artisan.id,
-        artisanName: artisan.fullName,
+        artisanName: artisan.fullName, // compare with the ID / proof of address
         artisanEmail: artisan.email,
         businessName: (artisan as any).businessName,
         location: (artisan as any).location,
+        // exact address + pin, to check the photos (meta.distanceM) and proof of address
+        workshop: artisan.workshop ?? null,
         pendingCertificates,
       };
-    });
+    }).filter((a) => a.pendingCertificates.length > 0);
 
     res.status(200).json({
       success: true,

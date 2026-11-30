@@ -111,6 +111,21 @@ router.post(
   orderController.rejectOrder.bind(orderController),
 );
 
+// 4-digit start code — client views / regenerates it on the booking screen
+router.get(
+  "/:orderId/start-code",
+  authMiddleware.protect,
+  requireRole("CLIENT"),
+  orderController.getStartCode,
+);
+router.post(
+  "/:orderId/start-code",
+  authMiddleware.protect,
+  requireRole("CLIENT"),
+  orderController.issueStartCode,
+);
+
+// body: { code } — required when the order has a start code
 router.patch(
   "/:orderId/start-work",
   authMiddleware.protect,
@@ -227,4 +242,4 @@ router.post(
   orderController.getBulkOrderDetails.bind(orderController),
 );
 
-export { router as orderRouter };
+export { router as orderRouter, orderService };

@@ -9,6 +9,7 @@ import { body, param, query } from "express-validator";
 import express, { Request, Response } from "express";
 import { WalletService } from "../../../application/services/walletService";
 import { WalletController } from "../../../interfaces/controller/walletController";
+import { internalOrAdmin, selfOrAdmin } from "../middlewares/accessGuards";
 const authMiddleware = new AuthMiddleware();
 const validate = new ValidateRequest();
 const router = Router();
@@ -34,18 +35,6 @@ router.post(
     });
   },
 );
-
-//router.post("/lock-funds", async (req: Request, res: Response) => {
-//  const { userId, orderId, amount } = req.body;
-//  const data = await WalletService.lockFundsForOrder(userId, orderId, //amount);
-//  res.status(200).json(data);
-//});
-//
-//router.post("/release-funds", async (req: Request, res: Response) => {
-//  const { orderId, artisanId } = req.body;
-//  const data = await WalletService.releaseFundsToArtisan(orderId, //artisanId);
-//  res.status(200).json(data);
-//});
 
 /////////////////////////////
 // ==================== WITHDRAWAL ROUTES ====================
@@ -96,6 +85,7 @@ router.post(
 // Process withdrawal (admin/automated endpoint)
 router.post(
   "/withdrawal/process/:withdrawalId",
+  internalOrAdmin,
   [param("withdrawalId").notEmpty().withMessage("Withdrawal ID is required")],
   validate.validateRequest,
   // authMiddleware.requireAdmin, // Uncomment if you have admin middleware
@@ -105,6 +95,7 @@ router.post(
 // Get withdrawal history for a user
 router.get(
   "/withdrawal/history/:userId",
+  selfOrAdmin("userId"),
   [
     param("userId").notEmpty().withMessage("User ID is required"),
     query("page")
@@ -123,6 +114,7 @@ router.get(
 // Get pending withdrawals (admin endpoint)
 router.get(
   "/withdrawal/pending",
+  internalOrAdmin,
   // authMiddleware.requireAdmin, // Uncomment if you have admin middleware
   WalletController.getPendingWithdrawalsHandler,
 );
@@ -130,6 +122,7 @@ router.get(
 // Cancel withdrawal
 router.delete(
   "/withdrawal/cancel/:userId/:withdrawalId",
+  selfOrAdmin("userId"),
   [
     param("userId").notEmpty().withMessage("User ID is required"),
     param("withdrawalId").notEmpty().withMessage("Withdrawal ID is required"),
@@ -139,13 +132,22 @@ router.delete(
 );
 ///////////////////////////////////////////////////////
 
-router.post("/lock-funds", WalletController.lockFundsForOrderHandler);
+// SafePay — only order-management (internal key) or an admin may move escrow
+router.post(
+  "/lock-funds",
+  internalOrAdmin,
+  WalletController.lockFundsForOrderHandler,
+);
 
-router.post("/release-funds", WalletController.releaseFundsToArtisanHandler);
+router.post(
+  "/release-funds",
+  internalOrAdmin,
+  WalletController.releaseFundsToArtisanHandler,
+);
 
 router.post(
   "/refund-funds",
-  authMiddleware.protect,
+  internalOrAdmin,
   WalletController.refundFundsToClientHandler,
 );
 
@@ -158,35 +160,36 @@ router.get("/top-up/verify/:reference", async (req: Request, res: Response) => {
   res.status(200).json(data);
 });
 
-router.get("/get-balance/:userId", WalletController.getWalletBalanceHandler);
+router.get(
+  "/get-balance/:userId",
+  selfOrAdmin("userId"),
+  WalletController.getWalletBalanceHandler,
+);
 router.get(
   "/get-transaction/:userId",
+  selfOrAdmin("userId"),
   WalletController.getTransactionHistoryHandler,
 );
-
-//router.post(
-//  "/paystack/webhook",
-//  express.raw({ type: "application/json" }),
-//  WalletController.handlePaystackWebhook
-//);
 
 // Health check for webhook
 router.get("/webhook/health", WalletController.webhookHealthCheck);
 
-// Add these routes to your existing router
-// routes/walletRoutes.ts (additional routes)
-
 // Referral and Fixpoints routes
-router.post("/signup", WalletController.handleNewUserSignupHandler);
+// Signup + verification bonuses come from user_events; these HTTP doors are
+// internal/admin only (they used to let anyone award themselves points).
+router.post(
+  "/signup",
+  internalOrAdmin,
+  WalletController.handleNewUserSignupHandler,
+);
 router.post(
   "/artisan/verify",
-  authMiddleware.protect,
-  requireRole("ARTISAN", "ADMIN"),
+  internalOrAdmin,
   WalletController.handleArtisanVerificationHandler,
 );
 router.get(
   "/fixpoints/balance/:userId",
-  authMiddleware.protect,
+  selfOrAdmin("userId"),
   WalletController.getFixpointsBalanceHandler,
 );
 
@@ -198,12 +201,12 @@ router.post(
 
 router.get(
   "/referral/info/:userId",
-  authMiddleware.protect,
+  selfOrAdmin("userId"),
   WalletController.getReferralInfoHandler,
 );
 router.get(
   "/fixpoints/history/:userId",
-  authMiddleware.protect,
+  selfOrAdmin("userId"),
 
   WalletController.getFixpointsTransactionHistoryHandler,
 );
@@ -234,7 +237,7 @@ router.post(
 
 router.get(
   "/locked-breakdown/:userId",
-  authMiddleware.protect,
+  selfOrAdmin("userId"),
   WalletController.getLockedFundsBreakdownHandler,
 );
 
@@ -245,59 +248,4 @@ router.get(
   WalletController.monitorTransactionsHandler,
 );
 
-//router.get("/paystack/webhook/test", (req, res) => {
-//  console.log("🧪 Webhook test endpoint called");
-//  res.status(200).json({
-//    success: true,
-//    message: "Webhook endpoint is accessible",
-//    timestamp: new Date().toISOString(),
-//    url: req.originalUrl,
-//    method: req.method,
-//  });
-//});
-
-//router.post(
-//  "/paystack/webhook",
-//  express.raw({ type: "application/json" }),
-//  async (req: any, res: any) => {
-//    console.log("🔥 WEBHOOK CALLED! Raw details:");
-//    console.log("Headers:", JSON.stringify(req.//headers, null, 2));
-//    console.log("Body type:", typeof req.body);
-//    console.log("Body length:", req.body ? req.body.//length : 0);
-//    console.log("Raw body:", req.body);
-//
-//    // Convert raw buffer to JSON
-//    let webhookData;
-//    try {
-//      const bodyString = req.body.toString();
-//      console.log("Body as string:", bodyString);
-//      webhookData = JSON.parse(bodyString);
-//      console.log("Parsed webhook data:", JSON.//stringify(webhookData, null, 2));
-//    } catch (error) {
-//      console.error("❌ Failed to parse webhook //body:", error);
-//      return res.status(400).json({ error: "Invalid //JSON" });
-//    }
-//
-//    // Check for Paystack signature
-//    const signature = req.headers//["x-paystack-signature"];
-//    console.log("Paystack signature:", signature);
-//
-//    if (!signature) {
-//      console.log(
-//        "⚠️ No Paystack signature found - this might //not be from Paystack"
-//      );
-//    }
-//
-//    // Log the event type
-//    console.log("Event type:", webhookData.event);
-//    console.log("Event data:", JSON.stringify//(webhookData.data, null, 2));
-//
-//    // Simple response to acknowledge receipt
-//    res.status(200).json({
-//      received: true,
-//      event: webhookData.event,
-//      timestamp: new Date().toISOString(),
-//    });
-//  }
-//);
 export { router as walletRouter };

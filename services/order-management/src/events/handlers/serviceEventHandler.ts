@@ -1,5 +1,6 @@
 import { RedisEventBus } from "@fixserv-colauncha/shared";
 import { ServiceModel } from "../../modules_from_other_services/infrastructure/persistence/model/serviceModel";
+import { ArtisanRatesReadModel } from "../../modules_from_other_services/infrastructure/persistence/model/artisanRatesModel";
 
 export class ServiceEventsHandler {
   private subscriptions: { unsubscribe: () => Promise<void> }[] = [];
@@ -21,6 +22,9 @@ export class ServiceEventsHandler {
             break;
           case "ServiceDeleted":
             await this.handleServiceDeleted(event);
+            break;
+          case "ArtisanRatesUpdated":
+            await this.handleArtisanRatesUpdated(event);
             break;
         }
       },
@@ -47,6 +51,9 @@ export class ServiceEventsHandler {
         skillSet,
         isActive,
         rating,
+        pricingType,
+        serviceModes,
+        trade,
       } = event.payload;
 
       await ServiceModel.findOneAndUpdate(
@@ -62,6 +69,9 @@ export class ServiceEventsHandler {
           skillSet,
           isActive,
           rating,
+          pricingType,
+          serviceModes,
+          trade,
           updatedAt: new Date(),
         },
         { upsert: true, new: true },
@@ -90,6 +100,11 @@ export class ServiceEventsHandler {
         updateFields.skillSet = updates.skillSet;
       if (updates.isActive !== undefined)
         updateFields.isActive = updates.isActive;
+      if (updates.pricingType !== undefined)
+        updateFields.pricingType = updates.pricingType;
+      if (updates.serviceModes !== undefined)
+        updateFields.serviceModes = updates.serviceModes;
+      if (updates.trade !== undefined) updateFields.trade = updates.trade;
 
       await ServiceModel.findOneAndUpdate(
         { _id: serviceId },
@@ -100,6 +115,22 @@ export class ServiceEventsHandler {
       console.log(`✅ Service updated in order-management DB: ${serviceId}`);
     } catch (error: any) {
       console.error("handleServiceUpdated failed:", error.message);
+    }
+  }
+
+  // Call-out fee / 7-day guarantee (service-management "Services and rates").
+  // Quotes snapshot the guarantee from here (JobRequestService).
+  private async handleArtisanRatesUpdated(event: any) {
+    try {
+      const { artisanId, callOutFee, offersGuarantee, guaranteeDays } = event.payload;
+      await ArtisanRatesReadModel.updateOne(
+        { _id: artisanId },
+        { $set: { callOutFee, offersGuarantee, guaranteeDays, updatedAt: new Date() } },
+        { upsert: true },
+      );
+      console.log(`✅ Artisan rates synced to order-management: ${artisanId}`);
+    } catch (error: any) {
+      console.error("handleArtisanRatesUpdated failed:", error.message);
     }
   }
 

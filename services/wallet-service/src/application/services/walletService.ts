@@ -12,17 +12,16 @@ import {
   WalletModel,
   WalletTransactionModel,
   WithdrawalRequestModel,
+  walletTx,
 } from "../../infrastructure/persistence/models/walletModel";
+import { PayoutAccountModel } from "../../infrastructure/persistence/models/payoutModels";
 import { UserManagementClient } from "../../infrastructure/reuseableWrapper/userManagementClient";
 import { OrderClient } from "../../infrastructure/reuseableWrapper/orderManagementClient";
-import {
-  WalletTopUpEvent,
-  WalletWithdrawalEvent,
-} from "../../events/walletEvent";
-import {
-  PlatformWalletService,
-  PLATFORM_FEE_PERCENT,
-} from "./platformWalletService";
+import { WalletTopUpEvent } from "../../events/walletEvent";
+import { PlatformWalletService } from "./platformWalletService";
+import { PayoutService } from "./payoutService";
+import { FixpointsService } from "./fixpointsService";
+import { artisanShare, roundMoney } from "../../domain/value-objects/walletRules";
 
 const userCache = new Map<string, { user: any; timestamp: number }>();
 const CACHE_TTL = 10 * 60 * 1000; // 10 minutes
@@ -183,14 +182,17 @@ export class WalletService {
     const wallet = await WalletModel.findOneAndUpdate(
       { userId: user.id },
       {
-        $inc: { balance: amount / 100 },
+        $inc: { balance: amount / 100, totalDeposited: amount / 100 },
         $push: {
-          transactions: {
+          transactions: walletTx({
             type: "CREDIT",
+            purpose: "TOP_UP",
+            account: "WALLET",
             amount: amount / 100,
             reference,
-            createdAt: new Date(),
-          },
+            description: "Wallet top-up",
+            metadata: { source: "paystack" },
+          }),
         },
         $setOnInsert: {
           userId: user.id,
@@ -344,83 +346,97 @@ export class WalletService {
     }
   }
 
+  // =====================================================================
+  // SafePay (escrow)
+  //   lock    : client's Fixserv wallet → held for the order
+  //   release : held → artisan's EARNINGS (95%) + Fixserv (5%)
+  //   refund  : held → back to the client's Fixserv wallet
+  // All three are idempotent (order-management retries on timeouts).
+  // =====================================================================
+
   static async lockFundsForOrder(
     clientId: string,
     orderId: string,
     amount: number,
+    details: { artisanId?: string; title?: string } = {},
   ) {
+    amount = roundMoney(Number(amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestError("Amount must be greater than zero");
+    }
+
     const session = await mongoose.startSession();
-    session.startTransaction();
     try {
-      console.log("Looking for wallet with userId:", clientId);
-      const wallet = await WalletModel.findOne({ userId: clientId }).session(
-        session,
-      );
-      if (!wallet) {
-        throw new BadRequestError("Wallet not found for the user");
-      }
+      let outcome: { message: string; wallet: any } | null = null;
+      await session.withTransaction(async () => {
+        const existing = await WalletTransactionModel.findOne({
+          orderId,
+          status: "LOCKED",
+        }).session(session);
+        if (existing) {
+          outcome = {
+            message: "Funds already locked",
+            wallet: await WalletModel.findOne({ userId: clientId }).session(session),
+          };
+          return;
+        }
 
-      if (wallet.balance < amount) {
-        throw new BadRequestError("Insufficient balance to lock funds");
-      }
+        // Debit only if the money is there (no overdraw, no race)
+        const wallet = await WalletModel.findOneAndUpdate(
+          { userId: clientId, status: "ACTIVE", balance: { $gte: amount } },
+          {
+            $inc: { balance: -amount, lockedBalance: amount },
+            $push: {
+              transactions: walletTx({
+                type: "DEBIT",
+                purpose: "LOCKED_ESCROW",
+                account: "WALLET",
+                amount,
+                reference: orderId,
+                description: details.title
+                  ? `Held in SafePay — ${details.title}`
+                  : `Held in SafePay for order ${orderId}`,
+                metadata: { orderId, artisanId: details.artisanId },
+              }),
+            },
+            $set: { updatedAt: new Date() },
+          },
+          { new: true, session },
+        );
+        if (!wallet) {
+          const current = await WalletModel.findOne({ userId: clientId }, { balance: 1, status: 1 })
+            .session(session)
+            .lean<any>();
+          if (!current) throw new BadRequestError("Wallet not found for the user");
+          if (current.status !== "ACTIVE") throw new BadRequestError("Your wallet is not active");
+          throw new BadRequestError(
+            `Insufficient balance. You need ₦${amount.toLocaleString()} but have ₦${(current.balance ?? 0).toLocaleString()} in your Fixserv wallet`,
+          );
+        }
 
-      // Check if there's already a locked transaction for this order
-      const existingTransaction = await WalletTransactionModel.findOne({
-        orderId,
-        userId: clientId,
-        status: "LOCKED",
-      }).session(session);
-
-      if (existingTransaction) {
-        await session.commitTransaction();
-        return { message: "Funds already locked", wallet };
-      }
-
-      // Create a separate wallet transaction record
-      const walletTransaction = new WalletTransactionModel({
-        orderId,
-        userId: clientId,
-        amount,
-        status: "LOCKED",
+        await WalletTransactionModel.create(
+          [
+            {
+              orderId,
+              userId: clientId,
+              artisanId: details.artisanId,
+              title: details.title,
+              amount,
+              status: "LOCKED",
+            },
+          ],
+          { session },
+        );
+        outcome = { message: "Funds locked successfully", wallet };
       });
-
-      //  const alreadyLocked = wallet.transactions.find(
-      //    (tx) => tx.reference === orderId && tx.purpose === //"LOCKED_ESCROW"
-      //  );
-      //
-      //  if (alreadyLocked) {
-      //    return { message: "Funds already locked", wallet };
-      //  }
-      wallet.balance -= amount;
-      wallet.lockedBalance += amount;
-
-      // Record the transaction
-      wallet.transactions.push({
-        id: uuidv4(),
-        type: "DEBIT",
-        purpose: "LOCKED_ESCROW",
-        amount,
-        reference: orderId,
-        description: `Lock funds for order ${orderId}`,
-        createdAt: new Date(),
-        status: "SUCCESS",
-      });
-      wallet.updatedAt = new Date();
-
-      // Save both models within the transaction
-      await wallet.save({ session });
-      await walletTransaction.save({ session });
-
-      await session.commitTransaction();
-
-      console.log("Funds locked successfully for order:", orderId);
-      return { message: "Funds locked successfully", wallet };
-    } catch (error) {
-      await session.abortTransaction();
-      console.error("Error locking funds:", error);
+      console.log(`🔒 SafePay: ₦${amount} held for order ${orderId}`);
+      return outcome!;
+    } catch (error: any) {
+      console.error("Error locking funds:", error.message);
+      if (error instanceof BadRequestError) throw error; // keep "Insufficient balance" etc.
       throw new Error("Failed to lock funds");
     } finally {
-      session.endSession();
+      await session.endSession();
     }
   }
 
@@ -428,251 +444,206 @@ export class WalletService {
     orderId: string,
     artisanId: string,
     clientId?: string,
-  ): Promise<void> {
+  ): Promise<{ released: boolean; artisanAmount?: number; platformFee?: number }> {
     const session = await mongoose.startSession();
-    session.startTransaction();
+    let settled: { clientId: string; total: number; net: number; fee: number } | null = null;
+
     try {
-      console.log(
-        `Releasing funds for order ${orderId} to artisan ${artisanId}`,
-      );
+      await session.withTransaction(async () => {
+        settled = null;
+        // Claim the escrow: LOCKED → COMPLETED exactly once
+        const escrow = await WalletTransactionModel.findOneAndUpdate(
+          { orderId, status: "LOCKED" },
+          { $set: { status: "COMPLETED", artisanId, releasedAt: new Date() } },
+          { new: true, session },
+        );
+        if (!escrow) {
+          const done = await WalletTransactionModel.findOne({ orderId, status: "COMPLETED" }).session(session);
+          if (done) return; // already released — fine on retries
+          throw new BadRequestError("No SafePay funds held for this order");
+        }
 
-      const lockedTx = await WalletTransactionModel.findOne({
-        orderId,
-        status: "LOCKED",
-      }).session(session);
+        const total = escrow.amount;
+        const { fee, net } = artisanShare(total);
+        await WalletTransactionModel.updateOne(
+          { _id: escrow._id },
+          { $set: { artisanAmount: net, platformFee: fee } },
+          { session },
+        );
 
-      if (!lockedTx) {
-        throw new BadRequestError("Locked transaction not found");
-      }
-      console.log(
-        `Found locked transaction: ${lockedTx.amount} for user ${lockedTx.userId}`,
-      );
+        // Client: held money leaves
+        const client = await WalletModel.findOneAndUpdate(
+          { userId: escrow.userId, lockedBalance: { $gte: total } },
+          {
+            $inc: { lockedBalance: -total },
+            $push: {
+              transactions: walletTx({
+                type: "DEBIT",
+                purpose: "PAYMENT_COMPLETED",
+                account: "WALLET",
+                amount: total,
+                reference: orderId,
+                description: escrow.title
+                  ? `Paid — ${escrow.title}`
+                  : `Payment completed for order ${orderId}`,
+                metadata: { orderId, artisanId },
+              }),
+            },
+            $set: { updatedAt: new Date() },
+          },
+          { new: true, session },
+        );
+        if (!client) throw new BadRequestError("Client wallet not found or held amount is wrong");
 
-      // Get the client wallet to reduce locked balance
-      const clientWallet = await WalletModel.findOne({
-        userId: lockedTx.userId, // Use userId from the locked transaction
-      }).session(session);
+        // Artisan: 95% into EARNINGS
+        await WalletModel.updateOne(
+          { userId: artisanId },
+          {
+            $inc: { earningsBalance: net, totalEarned: net },
+            $push: {
+              transactions: walletTx({
+                type: "CREDIT",
+                purpose: "PAYMENT_RECEIVED",
+                account: "EARNINGS",
+                amount: net,
+                reference: orderId,
+                description: escrow.title ? `Earned — ${escrow.title}` : `Payment for order ${orderId}`,
+                metadata: { orderId, platformFee: fee },
+              }),
+            },
+            $set: { updatedAt: new Date() },
+            $setOnInsert: {
+              role: "ARTISAN",
+              balance: 0,
+              lockedBalance: 0,
+              pendingWithdrawal: 0,
+              status: "ACTIVE",
+              createdAt: new Date(),
+            },
+          },
+          { upsert: true, session },
+        );
 
-      if (!clientWallet) {
-        throw new BadRequestError("Client wallet not found");
-      }
+        // Fixserv: 5%
+        await PlatformWalletService.creditFee(
+          { amount: fee, orderId, artisanId, clientId: escrow.userId },
+          session,
+        );
 
-      // Get or create artisan wallet
-      let artisanWallet = await WalletModel.findOne({
-        userId: artisanId,
-      }).session(session);
-
-      if (!artisanWallet) {
-        console.log("Artisan wallet not found, creating new wallet");
-        artisanWallet = new WalletModel({
-          userId: artisanId,
-          role: "ARTISAN",
-          balance: 0,
-          lockedBalance: 0,
-          status: "ACTIVE",
-          transactions: [],
-        });
-      }
-
-      // const amount = lockedTx.amount;
-      const totalAmount = lockedTx.amount;
-      const currentDate = new Date();
-
-      // ── NEW: Calculate fee split ─────────────────────────────────────
-      const platformFee = Number(
-        (totalAmount * PLATFORM_FEE_PERCENT).toFixed(2),
-      );
-      const artisanAmount = Number((totalAmount - platformFee).toFixed(2));
-
-      // Update client wallet - reduce locked balance
-      clientWallet.lockedBalance -= totalAmount;
-      clientWallet.updatedAt = currentDate;
-
-      // Add completion transaction to client wallet
-      clientWallet.transactions.push({
-        id: uuidv4(),
-        type: "DEBIT",
-        purpose: "PAYMENT_COMPLETED",
-        amount: totalAmount,
-        reference: orderId,
-        description: `Payment completed for order ${orderId} - funds released to artisan`,
-        createdAt: currentDate,
-        status: "SUCCESS",
+        settled = { clientId: escrow.userId, total, net, fee };
       });
-
-      // Update artisan wallet - add balance
-      // artisanWallet.balance += amount;
-      artisanWallet.balance += artisanAmount;
-      artisanWallet.updatedAt = currentDate;
-
-      // Add credit transaction to artisan wallet
-      artisanWallet.transactions.push({
-        id: uuidv4(),
-        type: "CREDIT",
-        purpose: "PAYMENT_RECEIVED",
-        // amount,
-        amount: artisanAmount,
-        reference: orderId,
-        description: `Payment received for completed order ${orderId}`,
-        createdAt: currentDate,
-        status: "SUCCESS",
-      });
-
-      // Mark locked tx as completed
-      lockedTx.status = "COMPLETED";
-      lockedTx.updatedAt = currentDate;
-
-      // Save all changes within the transaction
-      await clientWallet.save({ session });
-      await artisanWallet.save({ session });
-      await lockedTx.save({ session });
-
-      // ── NEW: Credit platform wallet within the SAME session ──────────
-      // All four writes are atomic — if any fails, all roll back
-      await PlatformWalletService.creditFee(
-        {
-          amount: platformFee,
-          orderId,
-          artisanId,
-          clientId: lockedTx.userId,
-        },
-        session,
-      );
-
-      //commit the transaction
-      await session.commitTransaction();
-      console.log(
-        `✅ Order ${orderId} settled:\n` +
-          `   Total locked:   ₦${totalAmount}\n` +
-          `   Artisan gets:   ₦${artisanAmount} (95%)\n` +
-          `   Platform fee:   ₦${platformFee} (5%)`,
-      );
-
-      await publishActivity({
-        action: ACTIVITY_ACTIONS.PAYMENT_RELEASED,
-        actorId: artisanId,
-        actorRole: "ARTISAN",
-        targetId: orderId,
-        targetType: "ORDER",
-        service: "wallet-service",
-        metadata: { amount: totalAmount, artisanAmount, platformFee },
-      });
-
-      // await lockedTx.save();
-
-      // Credit artisan wallet
-      //await WalletModel.findOneAndUpdate(
-      //  { userId: artisanId },
-      //  { $inc: { balance: lockedTx.amount } }
-      //);
-      // Save all changes in a transaction-like manner
-      // await Promise.all([
-      //   clientWallet.save(),
-      //   artisanWallet.save(),
-      //   lockedTx.save(),
-      // ]);
-      //
-      // console.log(
-      //   `Successfully released ${amount} to artisan ${artisanId} for //order ${orderId}`
-      // );
-    } catch (error) {
-      await session.abortTransaction();
+    } catch (error: any) {
+      console.error(`Failed to release funds for order ${orderId}:`, error.message);
+      if (error instanceof BadRequestError) throw error;
       throw new BadRequestError("Failed to release funds to artisan");
     } finally {
-      session.endSession();
+      await session.endSession();
     }
+
+    if (!settled) return { released: false };
+    const s = settled as { clientId: string; total: number; net: number; fee: number };
+    console.log(
+      `✅ Order ${orderId} settled: total ₦${s.total}, artisan ₦${s.net} (earnings), fee ₦${s.fee}`,
+    );
+
+    await publishActivity({
+      action: ACTIVITY_ACTIONS.PAYMENT_RELEASED,
+      actorId: artisanId,
+      actorRole: "ARTISAN",
+      targetId: orderId,
+      targetType: "ORDER",
+      service: "wallet-service",
+      metadata: { amount: s.total, artisanAmount: s.net, platformFee: s.fee },
+    }).catch(() => undefined);
+
+    // First paid job → the friend who referred either side gets their 150 pts
+    for (const [userId, counterpartyId] of [
+      [s.clientId, artisanId],
+      [artisanId, s.clientId],
+    ]) {
+      FixpointsService.qualifyReferral(userId, { orderId, counterpartyId }).catch((e) =>
+        console.error(`Referral qualification failed for ${userId}:`, e.message),
+      );
+    }
+
+    return { released: true, artisanAmount: s.net, platformFee: s.fee };
   }
 
   static async refundFundsToClient(
     orderId: string,
     clientId?: string, // Optional parameter for validation
-  ): Promise<void> {
+  ): Promise<{ refunded: boolean; amount?: number }> {
     const session = await mongoose.startSession();
-    session.startTransaction();
+    let refunded: { userId: string; amount: number } | null = null;
     try {
-      console.log(`Refunding funds for order ${orderId}`);
+      await session.withTransaction(async () => {
+        refunded = null;
+        const escrow = await WalletTransactionModel.findOne({ orderId, status: "LOCKED" }).session(session);
+        if (!escrow) {
+          const done = await WalletTransactionModel.findOne({ orderId, status: "REFUNDED" }).session(session);
+          if (done) return; // already refunded
+          throw new BadRequestError("No SafePay funds held for this order");
+        }
+        if (clientId && escrow.userId !== clientId) {
+          throw new BadRequestError("Client ID mismatch");
+        }
 
-      // Find the locked transaction
-      const lockedTx = await WalletTransactionModel.findOne({
-        orderId,
-        status: "LOCKED",
-      }).session(session);
+        const claimed = await WalletTransactionModel.findOneAndUpdate(
+          { _id: escrow._id, status: "LOCKED" },
+          { $set: { status: "REFUNDED", refundedAt: new Date() } },
+          { new: true, session },
+        );
+        if (!claimed) return;
 
-      if (!lockedTx) {
-        throw new BadRequestError("Locked transaction not found");
-      }
-
-      // Validate clientId if provided
-      if (clientId && lockedTx.userId !== clientId) {
-        throw new BadRequestError("Client ID mismatch");
-      }
-
-      // Get the client wallet
-      const clientWallet = await WalletModel.findOne({
-        userId: lockedTx.userId,
-      }).session(session);
-
-      if (!clientWallet) {
-        throw new BadRequestError("Client wallet not found");
-      }
-
-      const amount = lockedTx.amount;
-      const currentDate = new Date();
-
-      // Return funds to available balance and reduce locked balance
-      clientWallet.balance += amount;
-      clientWallet.lockedBalance -= amount;
-      clientWallet.updatedAt = currentDate;
-
-      // Add refund transaction to client wallet
-      clientWallet.transactions.push({
-        id: uuidv4(),
-        type: "CREDIT",
-        purpose: "REFUND",
-        amount,
-        reference: orderId,
-        description: `Refund for cancelled/failed order ${orderId}`,
-        createdAt: currentDate,
-        status: "SUCCESS",
+        const wallet = await WalletModel.findOneAndUpdate(
+          { userId: escrow.userId, lockedBalance: { $gte: escrow.amount } },
+          {
+            $inc: { balance: escrow.amount, lockedBalance: -escrow.amount },
+            $push: {
+              transactions: walletTx({
+                type: "CREDIT",
+                purpose: "REFUND",
+                account: "WALLET",
+                amount: escrow.amount,
+                reference: orderId,
+                description: escrow.title
+                  ? `Refund — ${escrow.title}`
+                  : `Refund for cancelled/failed order ${orderId}`,
+                metadata: { orderId },
+              }),
+            },
+            $set: { updatedAt: new Date() },
+          },
+          { new: true, session },
+        );
+        if (!wallet) throw new BadRequestError("Client wallet not found or held amount is wrong");
+        refunded = { userId: escrow.userId, amount: escrow.amount };
       });
-
-      // Mark locked transaction as refunded
-      lockedTx.status = "REFUNDED";
-      lockedTx.updatedAt = currentDate;
-
-      // Save changes within the transaction
-      await clientWallet.save({ session });
-      await lockedTx.save({ session });
-      //await Promise.all([clientWallet.save(), lockedTx.save()]);
-
-      //commit the tx
-      await session.commitTransaction();
-      console.log(
-        `Successfully refunded ${amount} to client ${lockedTx.userId} for order ${orderId}`,
-      );
-    } catch (error) {
-      await session.abortTransaction();
-      console.error("Error refunding funds to client:", error);
+    } catch (error: any) {
+      console.error("Error refunding funds to client:", error.message);
+      if (error instanceof BadRequestError) throw error;
       throw new Error("Failed to refund funds to client");
     } finally {
-      session.endSession();
+      await session.endSession();
     }
+
+    if (!refunded) return { refunded: false };
+    const r = refunded as { userId: string; amount: number };
+    console.log(`↩️ SafePay refund ₦${r.amount} → client ${r.userId} (order ${orderId})`);
+    return { refunded: true, amount: r.amount };
   }
 
   static async getWalletBalance(userId: string) {
-    try {
-      const balance = await WalletModel.findOne({ userId });
-      if (!balance) {
-        throw new BadRequestError("Wallet not found for the user");
-      }
-      return {
-        balance: balance.balance,
-        lockedBalance: balance.lockedBalance,
-      };
-    } catch (error) {
-      console.error("Error fetching wallet balance:", error);
-      throw new Error("Failed to fetch wallet balance");
+    const wallet = await WalletModel.findOne({ userId }).lean<any>();
+    if (!wallet) {
+      throw new BadRequestError("Wallet not found for the user");
     }
+    return {
+      balance: wallet.balance, // Fixserv wallet
+      lockedBalance: wallet.lockedBalance, // held in SafePay for your bookings
+      earningsBalance: wallet.earningsBalance ?? 0,
+      pendingWithdrawal: wallet.pendingWithdrawal ?? 0,
+    };
   }
   static async getTransactionHistory(userId: string) {
     try {
@@ -726,6 +697,11 @@ export class WalletService {
    * Initiate withdrawal request
    */
 
+  /**
+   * Old web endpoint POST /withdrawal/initiate { amount, accountNumber, bankCode }.
+   * Now uses the same rules as the app: from EARNINGS, account must be in
+   * your name (it is saved as a payout account the first time).
+   */
   static async initiateWithdrawal(
     userId: string,
     amount: number,
@@ -733,144 +709,12 @@ export class WalletService {
     bankCode: string,
     pin?: string,
   ) {
-    // ── Step 1: Validate amount ───────────────────────────────────────────
-    const MIN_WITHDRAWAL = 100;
-    if (amount < MIN_WITHDRAWAL) {
-      throw new BadRequestError(
-        `Minimum withdrawal amount is ₦${MIN_WITHDRAWAL}`,
-      );
+    let account = await PayoutAccountModel.findOne({ userId, bankCode, accountNumber });
+    if (!account) {
+      await PayoutService.addAccount(userId, { bankCode, accountNumber });
+      account = await PayoutAccountModel.findOne({ userId, bankCode, accountNumber });
     }
-
-    // ── Step 2: Check wallet balance and lock funds ───────────────────────
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    let reference: string;
-    let recipientCode: string;
-    let accountName: string;
-    let withdrawalRequest: any;
-
-    try {
-      const wallet = await WalletModel.findOne({ userId }).session(session);
-      if (!wallet) throw new BadRequestError("Wallet not found");
-
-      const availableBalance = wallet.balance - wallet.lockedBalance;
-      if (availableBalance < amount) {
-        throw new BadRequestError(
-          `Insufficient balance. Available: ₦${availableBalance}`,
-        );
-      }
-
-      // Resolve account details (outside DB tx is fine — read-only)
-      const accountDetails = await PaystackService.resolveAccountNumber(
-        accountNumber,
-        bankCode,
-      );
-      accountName = accountDetails.account_name;
-
-      // Create Paystack transfer recipient
-      const recipient = await PaystackService.createTransferRecipient(
-        accountNumber,
-        bankCode,
-        accountName,
-      );
-      recipientCode = recipient.recipient_code;
-
-      reference = `WD_${userId}_${Date.now()}_${Math.random()
-        .toString(36)
-        .substr(2, 9)}`;
-
-      // Lock funds immediately
-      wallet.balance -= amount;
-      wallet.lockedBalance += amount;
-      wallet.transactions.push({
-        id: uuidv4(),
-        type: "DEBIT",
-        purpose: "WITHDRAWAL_PENDING",
-        amount,
-        reference,
-        description: `Withdrawal to ${accountName} - ${accountNumber}`,
-        createdAt: new Date(),
-        status: "PENDING",
-      });
-
-      withdrawalRequest = new WithdrawalRequestModel({
-        userId,
-        amount,
-        recipientCode,
-        accountNumber,
-        bankCode,
-        accountName,
-        reference,
-        status: "PENDING",
-      });
-
-      await wallet.save({ session });
-      await withdrawalRequest.save({ session });
-      await session.commitTransaction();
-
-      console.log(`Withdrawal request created: ${reference}`);
-    } catch (error: any) {
-      if (session.inTransaction()) await session.abortTransaction();
-      throw error;
-    } finally {
-      session.endSession();
-    }
-
-    // ── Step 3: Immediately send to Paystack (outside DB tx) ─────────────
-    // DB is committed — funds are locked. Now attempt the real transfer.
-    try {
-      withdrawalRequest.status = "PROCESSING";
-      await withdrawalRequest.save();
-
-      const transferResult = await PaystackService.initializeTransfer(
-        amount * 100, // convert naira → kobo
-        recipientCode,
-        "Wallet withdrawal",
-      );
-
-      // Save transfer code for webhook matching
-      await WithdrawalRequestModel.findByIdAndUpdate(withdrawalRequest._id, {
-        transferCode: transferResult.transfer_code,
-      });
-
-      console.log(
-        `✅ Transfer initiated: ${transferResult.transfer_code} for ₦${amount}`,
-      );
-
-      await publishActivity({
-        action: ACTIVITY_ACTIONS.WALLET_WITHDRAWAL,
-        actorId: userId,
-        actorRole: "ARTISAN", // only artisans withdraw
-        service: "wallet-service",
-        metadata: { amount, reference },
-      });
-
-      return {
-        message: "Withdrawal initiated successfully. Funds are on their way.",
-        withdrawalId: withdrawalRequest.id,
-        reference,
-        accountName,
-        amount,
-        transferCode: transferResult.transfer_code,
-        status: "PROCESSING",
-      };
-    } catch (transferError: any) {
-      // Transfer failed — refund the locked funds
-      console.error(
-        "Paystack transfer failed, refunding:",
-        transferError.message,
-      );
-
-      await this.handleWithdrawalFailure(
-        reference,
-        transferError.message || "Transfer failed",
-      );
-
-      throw new BadRequestError(
-        `Withdrawal failed: ${transferError.message}. Your funds have been returned to your wallet.`,
-      );
-    }
+    return PayoutService.withdraw(userId, { amount, payoutAccountId: account!.id });
   }
 
   /*
@@ -1107,186 +951,22 @@ export class WalletService {
   */
 
   /**
-   * Handle successful withdrawal (called by webhook)
+   * Paystack transfer outcomes (webhook) — see PayoutService.
+   * transferCode is a fallback match for transfers sent before we passed
+   * our own reference to Paystack.
    */
-  static async handleWithdrawalSuccess(transferReference: string) {
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-      console.log(`Handling successful withdrawal: ${transferReference}`);
-
-      // Find withdrawal request by transfer reference or our reference
-      const withdrawalRequest = await WithdrawalRequestModel.findOne({
-        $or: [
-          { reference: transferReference },
-          { transferCode: transferReference },
-        ],
-      }).session(session);
-
-      if (!withdrawalRequest) {
-        console.error(
-          `Withdrawal request not found for reference: ${transferReference}`,
-        );
-        await session.abortTransaction();
-        return;
-      }
-
-      // Guard against double-processing
-      if (withdrawalRequest.status === "COMPLETED") {
-        console.log(
-          `Withdrawal ${transferReference} already completed, skipping`,
-        );
-        await session.abortTransaction();
-        return;
-      }
-
-      if (withdrawalRequest.status !== "PROCESSING") {
-        console.warn(
-          `Unexpected status ${withdrawalRequest.status} for ${transferReference}`,
-        );
-        await session.abortTransaction();
-        return;
-      }
-
-      // Get user wallet
-      const wallet = await WalletModel.findOne({
-        userId: withdrawalRequest.userId,
-      }).session(session);
-
-      if (!wallet) {
-        throw new BadRequestError("User wallet not found");
-      }
-
-      const amount = withdrawalRequest.amount;
-
-      // Remove from locked balance (money is now sent)
-      wallet.lockedBalance -= amount;
-      wallet.updatedAt = new Date();
-
-      // Update transaction status to SUCCESS
-      const pendingTx = wallet.transactions.find(
-        (tx) =>
-          tx.reference === withdrawalRequest.reference &&
-          tx.purpose === "WITHDRAWAL_PENDING",
-      );
-
-      if (pendingTx) {
-        pendingTx.status = "SUCCESS";
-        pendingTx.purpose = "WITHDRAWAL_COMPLETED";
-        pendingTx.description = `Withdrawal completed to- ${withdrawalRequest.accountName}`;
-      }
-
-      // Update withdrawal request status
-      withdrawalRequest.status = "COMPLETED";
-
-      // Save changes
-      await wallet.save({ session });
-      await withdrawalRequest.save({ session });
-
-      await session.commitTransaction();
-
-      console.log(
-        `Withdrawal completed successfully: ${transferReference},amount: ${amount}`,
-      );
-    } catch (error: any) {
-      await session.abortTransaction();
-      console.error("Error handling withdrawal success:", error);
-      throw error;
-    } finally {
-      session.endSession();
-    }
+  static async handleWithdrawalSuccess(transferReference: string, transferCode?: string) {
+    return PayoutService.handleWithdrawalSuccess(transferReference, transferCode);
   }
 
-  /**
-   * Handle failed withdrawal (called by webhook or on transfer failure)
-   */
   static async handleWithdrawalFailure(
     transferReference: string,
     failureReason: string,
+    opts: { reversed?: boolean; transferCode?: string } = {},
   ) {
-    const session = await mongoose.startSession();
-    session.startTransaction();
-
-    try {
-      console.log(`Handling withdrawal failure: ${transferReference}`);
-
-      const withdrawalRequest = await WithdrawalRequestModel.findOne({
-        $or: [
-          { reference: transferReference },
-          { transferCode: transferReference },
-        ],
-      }).session(session);
-
-      if (!withdrawalRequest) {
-        console.error(
-          `Withdrawal request not found for reference: ${transferReference}`,
-        );
-        return;
-      }
-
-      // Guard against double-refunding
-      if (withdrawalRequest.status === "FAILED") {
-        console.log(`Withdrawal ${transferReference} already failed, skipping`);
-        await session.abortTransaction();
-        return;
-      }
-
-      const wallet = await WalletModel.findOne({
-        userId: withdrawalRequest.userId,
-      }).session(session);
-
-      if (!wallet) {
-        throw new BadRequestError("User wallet not found");
-      }
-
-      const amount = withdrawalRequest.amount;
-
-      // Refund: move from locked balance back to available balance
-      wallet.balance += amount;
-      wallet.lockedBalance -= amount;
-
-      // Update transaction
-      const pendingTx = wallet.transactions.find(
-        (tx) =>
-          tx.reference === withdrawalRequest.reference &&
-          tx.purpose === "WITHDRAWAL_PENDING",
-      );
-
-      if (pendingTx) {
-        pendingTx.status = "FAILED";
-        pendingTx.purpose = "WITHDRAWAL_FAILED";
-        pendingTx.description = `Withdrawal failed: ${failureReason}`;
-      }
-
-      // Add refund transaction
-      wallet.transactions.push({
-        id: uuidv4(),
-        type: "CREDIT",
-        purpose: "WITHDRAWAL_REFUND",
-        amount,
-        reference: withdrawalRequest.reference,
-        description: `Refund for failed withdrawal - ${failureReason}`,
-        createdAt: new Date(),
-        status: "SUCCESS",
-      });
-
-      // Update withdrawal request
-      withdrawalRequest.status = "FAILED";
-      withdrawalRequest.failureReason = failureReason;
-
-      await wallet.save({ session });
-      await withdrawalRequest.save({ session });
-
-      await session.commitTransaction();
-
-      console.log(`Withdrawal failure handled: ${transferReference}`);
-    } catch (error: any) {
-      await session.abortTransaction();
-      console.error("Error handling withdrawal failure:", error);
-      throw error;
-    } finally {
-      session.endSession();
+    await PayoutService.handleWithdrawalFailure(transferReference, failureReason, opts);
+    if (opts.transferCode && opts.transferCode !== transferReference) {
+      await PayoutService.handleWithdrawalFailure(opts.transferCode, failureReason, opts);
     }
   }
 

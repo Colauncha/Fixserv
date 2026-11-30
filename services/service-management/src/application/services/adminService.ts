@@ -14,18 +14,25 @@ export class AdminServiceManager {
     private offeredServiceRepository: IOfferedServiceRepository,
   ) {}
 
+  // trade + sortOrder put the template under "Popular in <trade>"
   async createService(
     title: string,
     description: string,
     bio: string,
     createdBy: string,
+    trade?: string,
+    sortOrder?: number,
   ): Promise<BaseService> {
+    if (!title?.trim()) throw new BadRequestError("title is required");
     const baseService = new BaseService(
       uuidv4(),
-      title,
-      description,
-      bio,
+      title.trim(),
+      description ?? "",
+      bio ?? "",
       createdBy,
+      true,
+      trade?.trim() ? trade.trim().toUpperCase() : undefined,
+      Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 100,
     );
     await this.baseServiceRepository.createBaseService(baseService);
     return baseService;

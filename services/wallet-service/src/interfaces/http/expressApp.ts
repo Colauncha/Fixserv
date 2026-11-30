@@ -12,6 +12,7 @@ import helmet from "helmet";
 import { walletRouter } from "./routes/walletRoute";
 import { webhookRouter } from "./routes/webHookRoute";
 import { platformWalletRouter } from "./routes/platformWalletRoutes";
+import { moneyRouter } from "./routes/moneyRoutes";
 
 const app = express();
 
@@ -36,6 +37,8 @@ app.use(mongoSanitize());
 
 app.use(morgan("dev"));
 
+// Earnings / SafePay / payout accounts / withdraw / send / fixpoints (logged-in user)
+app.use("/api/wallet", moneyRouter);
 app.use("/api/wallet", walletRouter);
 app.use("/api/wallet/platform-wallet", platformWalletRouter);
 

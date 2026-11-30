@@ -22,12 +22,28 @@ const ServiceSchema = new mongoose.Schema(
       type: [String],
       default: ["General repair"],
     },
+    // ---- mobile "Services and rates" ----
+    pricingType: {
+      type: String,
+      enum: ["STARTING_FROM", "QUOTE_AFTER_INSPECTION"],
+      default: "STARTING_FROM",
+    },
+    serviceModes: {
+      type: [{ type: String, enum: ["WORKSHOP_DROP_OFF", "HOME_VISIT"] }],
+      default: ["WORKSHOP_DROP_OFF"],
+    },
+    trade: { type: String, uppercase: true, trim: true },
+    // lowercase title — groups the same service across artisans
+    // (price insights, popular list). Kept in sync on save/update.
+    titleKey: { type: String, index: true },
   },
   { timestamps: true },
 );
 
 //compound index (e.g. to get active services by rating)
 ServiceSchema.index({ isActive: 1, rating: -1 });
+ServiceSchema.index({ artisanId: 1, titleKey: 1 });
+ServiceSchema.index({ trade: 1, titleKey: 1, isActive: 1 });
 
 const ServiceModel = mongoose.model("ServiceModel", ServiceSchema);
 

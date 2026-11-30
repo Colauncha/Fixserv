@@ -22,6 +22,12 @@ export class NotificationType {
     "CERTIFICATE_REJECTED",
     "ACCOUNT_SUSPENDED",
     "ACCOUNT_UNSUSPENDED",
+    // mobile job requests / quotes
+    "NEW_JOB_REQUEST",
+    "QUOTE_RECEIVED",
+    "QUOTE_ACCEPTED",
+    "QUOTE_NOT_SELECTED",
+    "JOB_REQUEST_CLOSED",
   ] as const;
 
   constructor(private _value: string) {

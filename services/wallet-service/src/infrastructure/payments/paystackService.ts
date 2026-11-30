@@ -197,6 +197,9 @@ export class PaystackService {
     amount: number,
     recipientCode: string,
     reason: string = "Wallet withdrawal",
+    // Our reference (lowercase a-z 0-9 - _, 16-50 chars). Paystack echoes it
+    // in transfer.success/failed/reversed webhooks — that is how we match.
+    reference?: string,
   ): Promise<{
     transfer_code: string;
     reference: string;
@@ -220,6 +223,7 @@ export class PaystackService {
           amount,
           recipient: recipientCode,
           reason,
+          ...(reference ? { reference } : {}),
         },
         {
           headers: {

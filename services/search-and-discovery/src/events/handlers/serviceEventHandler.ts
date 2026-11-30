@@ -1,5 +1,6 @@
 import { RedisEventBus } from "@fixserv-colauncha/shared";
 import { ServiceModel } from "../../modules-from-service-management/serviceModel";
+import { ArtisanModel } from "../../infrastructure/persistence/models/artisan";
 
 export class ServiceEventsHandler {
   private subscriptions: { unsubscribe: () => Promise<void> }[] = [];
@@ -23,6 +24,9 @@ export class ServiceEventsHandler {
             break;
           case "ServiceDeleted":
             await this.handleServiceDeleted(event);
+            break;
+          case "ArtisanRatesUpdated":
+            await this.handleArtisanRatesUpdated(event);
             break;
         }
       },
@@ -49,6 +53,9 @@ export class ServiceEventsHandler {
         skillSet,
         isActive,
         rating,
+        pricingType,
+        serviceModes,
+        trade,
       } = event.payload;
 
       await ServiceModel.findOneAndUpdate(
@@ -64,6 +71,9 @@ export class ServiceEventsHandler {
           skillSet,
           isActive,
           rating,
+          pricingType,
+          serviceModes,
+          trade,
           updatedAt: new Date(),
         },
         { upsert: true, new: true },
@@ -92,6 +102,11 @@ export class ServiceEventsHandler {
         updateFields.skillSet = updates.skillSet;
       if (updates.isActive !== undefined)
         updateFields.isActive = updates.isActive;
+      if (updates.pricingType !== undefined)
+        updateFields.pricingType = updates.pricingType;
+      if (updates.serviceModes !== undefined)
+        updateFields.serviceModes = updates.serviceModes;
+      if (updates.trade !== undefined) updateFields.trade = updates.trade;
 
       await ServiceModel.findOneAndUpdate(
         { _id: serviceId },
@@ -102,6 +117,19 @@ export class ServiceEventsHandler {
       console.log(`✅ Service updated in order-management DB: ${serviceId}`);
     } catch (error: any) {
       console.error("handleServiceUpdated failed:", error.message);
+    }
+  }
+
+  // Guarantee badge / call-out fee on artisan search results
+  private async handleArtisanRatesUpdated(event: any) {
+    try {
+      const { artisanId, callOutFee, offersGuarantee } = event.payload;
+      await ArtisanModel.updateOne(
+        { _id: artisanId },
+        { $set: { callOutFee, offersGuarantee } },
+      );
+    } catch (error: any) {
+      console.error("handleArtisanRatesUpdated failed:", error.message);
     }
   }
 

@@ -1,7 +1,10 @@
 import { Model } from "mongoose";
 import mongoose from "mongoose";
 import { UserAggregate } from "../../domain/aggregates/userAggregate";
-import { IUserRepository } from "../../domain/repositories/userRepository";
+import {
+  IUserRepository,
+  UserRole,
+} from "../../domain/repositories/userRepository";
 import { BusinessHours } from "../../domain/value-objects/businessHours";
 import { DeliveryAddress } from "../../domain/value-objects/deliveryAddress";
 import { Email } from "../../domain/value-objects/email";
@@ -23,120 +26,6 @@ import { Certificate } from "../../domain/value-objects/certificate";
 import { OrderClient } from "../clients/orderClient";
 
 export class UserRepositoryImpl implements IUserRepository {
-  /*
-  async save(user: UserAggregate): Promise<void> {
-    const userData = this.toPersistence(user);
-    const role = user.role;
-
-    switch (role) {
-      case "CLIENT":
-        await ClientModel.findOneAndUpdate(
-          {
-            _id: user.id,
-          },
-
-          userData,
-
-          { upsert: true, new: true }
-        );
-        break;
-
-      case "ARTISAN":
-        await ArtisanModel.findOneAndUpdate(
-          {
-            _id: user.id,
-          },
-          userData,
-          {
-            upsert: true,
-            new: true,
-          }
-        );
-        break;
-
-      case "ADMIN":
-        await AdminModel.findOneAndUpdate(
-          {
-            _id: user.id,
-          },
-          userData,
-          { upsert: true, new: true }
-        );
-        break;
-      default:
-        throw new Error(`Unknown role ${role}`);
-    }
-  }
-    */
-  /*
-  async save(user: UserAggregate): Promise<UserAggregate> {
-    // 1️⃣ Check global uniqueness
-    const existingIdentity = await UserIdentityModel.findOne({
-      email: user.email,
-    });
-
-    if (existingIdentity && existingIdentity.userId !== user.id) {
-      throw new BadRequestError("Email already exists");
-    }
-
-    const userData = this.toPersistence(user);
-    const role = user.role;
-
-    // console.log(`Saving user ${user.id} with role ${role}`);
-    // console.log("User data being saved:", JSON.stringify(userData, null, 2));
-
-    let savedData: any;
-
-    switch (role) {
-      case "CLIENT":
-        savedData = await ClientModel.findOneAndUpdate(
-          { _id: user.id },
-          userData,
-          { upsert: true, new: true, select: "+password" },
-        );
-        break;
-
-      case "ARTISAN":
-        savedData = await ArtisanModel.findOneAndUpdate(
-          { _id: user.id },
-          userData,
-          { upsert: true, new: true, select: "+password" },
-        );
-        break;
-
-      case "ADMIN":
-        savedData = await AdminModel.findOneAndUpdate(
-          { _id: user.id },
-          userData,
-          { upsert: true, new: true, select: "+password" },
-        );
-        break;
-
-      default:
-        throw new Error(`Unknown role ${role}`);
-    }
-
-    //console.log("Data saved to database:", JSON.//stringify(savedData, null, 2));
-
-    if (!savedData.role) {
-      savedData.role = role; // Ensure role is set if not present
-    }
-
-    // 3️⃣ Save to identity registry
-    await UserIdentityModel.findOneAndUpdate(
-      { email: user.email },
-      {
-        email: user.email,
-        userId: user.id,
-        role: user.role,
-      },
-      { upsert: true },
-    );
-
-    // Return the updated user aggregate
-    return this.toDomain(savedData);
-  }*/
-
   async save(user: UserAggregate): Promise<UserAggregate> {
     const session = await mongoose.startSession();
 
@@ -209,19 +98,77 @@ export class UserRepositoryImpl implements IUserRepository {
       );
 
       // 3️⃣ Save to identity registry (primary source of truth)
+      //await UserIdentityModel.findOneAndUpdate(
+      //  { email: normalizedEmail },
+      //  {
+      //    email: normalizedEmail,
+      //    userId: user.id,
+      //    role: user.role,
+      //    updatedAt: new Date(),
+      //  },
+      //  {
+      //    upsert: true,
+      //    session,
+      //  },
+      //);
+
       await UserIdentityModel.findOneAndUpdate(
         { email: normalizedEmail },
         {
-          email: normalizedEmail,
-          userId: user.id,
-          role: user.role,
-          updatedAt: new Date(),
+          $set: {
+            email: normalizedEmail,
+            userId: user.id,
+          },
+          // Only set on first creation. `role` is the legacy single-role field;
+          // lastActiveRole is changed by login / switch-role, not by every save
+          // (otherwise e.g. an admin approving a certificate would flip it).
+          $setOnInsert: { role, lastActiveRole: role },
+          $addToSet: { roles: role },
         },
-        {
-          upsert: true,
-          session,
-        },
+        { upsert: true, session },
       );
+
+      // Keep person-level fields identical across both profiles
+      const sibling =
+        role === "CLIENT"
+          ? ArtisanModel
+          : role === "ARTISAN"
+            ? ClientModel
+            : null;
+      if (sibling) {
+        const {
+          password,
+          fullName,
+          phoneNumber,
+          profilePicture,
+          isEmailVerified,
+          emailVerifiedAt,
+          isSuspended,
+          suspendedUntil,
+          suspensionReason,
+          suspendedBy,
+          suspendedAt,
+        } = userData;
+        await (sibling as any).updateOne(
+          { _id: user.id },
+          {
+            $set: {
+              password,
+              fullName,
+              phoneNumber,
+              profilePicture,
+              isEmailVerified,
+              emailVerifiedAt,
+              isSuspended,
+              suspendedUntil,
+              suspensionReason,
+              suspendedBy,
+              suspendedAt,
+            },
+          },
+          { session },
+        ); // no-op if they don't have the other profile
+      }
 
       // Commit transaction
       await session.commitTransaction();
@@ -267,6 +214,21 @@ export class UserRepositoryImpl implements IUserRepository {
     return false;
   }
 
+  // Helper: map a role to its Mongoose model
+  private modelFor(role: UserRole): Model<any> {
+    switch (role) {
+      case "CLIENT":
+        return ClientModel;
+      case "ARTISAN":
+        return ArtisanModel;
+      case "ADMIN":
+        return AdminModel;
+      default:
+        throw new Error(`Unknown role ${role}`);
+    }
+  }
+
+  /*
   async findById(id: string): Promise<UserAggregate | null> {
     let userData: any;
 
@@ -281,67 +243,28 @@ export class UserRepositoryImpl implements IUserRepository {
 
     return null;
   }
-
-  /*
-  async findByEmail(email: string): Promise<UserAggregate | null> {
-    let userData: any;
-
-    userData = await ClientModel.findOne({ email }).select("+password");
-    if (userData) return this.toDomain(userData);
-
-    userData = await ArtisanModel.findOne({ email }).select("+password");
-    if (userData) return this.toDomain(userData);
-
-    userData = await AdminModel.findOne({ email }).select("+password");
-    if (userData) return this.toDomain(userData);
+    */
+  async findById(id: string, role?: UserRole): Promise<UserAggregate | null> {
+    const models = role
+      ? [this.modelFor(role)]
+      : [ClientModel, ArtisanModel, AdminModel];
+    for (const M of models) {
+      const d = await (M as any).findById(id).select("+password");
+      if (d) return this.toDomain(d);
+    }
     return null;
   }
-    */
-  /*
-  async findByEmail(email: string): Promise<UserAggregate | null> {
-    const normalizedEmail = email.toLowerCase().trim();
 
-    // First check the identity collection for faster lookup
-    const identity = await UserIdentityModel.findOne({
-      email: normalizedEmail,
-    });
-
-    if (!identity) {
-      return null;
-    }
-
-    // Then fetch from the appropriate collection
-    let userData: any;
-
-    switch (identity.role) {
-      case "CLIENT":
-        userData = await ClientModel.findById(identity.userId).select(
-          "+password",
-        );
-        break;
-      case "ARTISAN":
-        userData = await ArtisanModel.findById(identity.userId).select(
-          "+password",
-        );
-        break;
-      case "ADMIN":
-        userData = await AdminModel.findById(identity.userId).select(
-          "+password",
-        );
-        break;
-    }
-
-    if (!userData) {
-      // Inconsistent state - identity exists but user doesn't
-      // Clean up the orphaned identity record
-      await UserIdentityModel.deleteOne({ email: normalizedEmail });
-      return null;
-    }
-
-    return this.toDomain(userData);
-  }
-    */
-  async findByEmail(email: string): Promise<UserAggregate | null> {
+  /**
+   * Find a user's profile by email.
+   * A person can have several profiles (CLIENT + ARTISAN) sharing one id.
+   * - preferredRole given and the person has it → that profile
+   * - otherwise → the role they used last (lastActiveRole), then the first role they have
+   */
+  async findByEmail(
+    email: string,
+    preferredRole?: UserRole,
+  ): Promise<UserAggregate | null> {
     const normalizedEmail = email.toLowerCase().trim();
 
     // First try the identity collection (fast path for new users)
@@ -350,25 +273,20 @@ export class UserRepositoryImpl implements IUserRepository {
     });
 
     if (identity) {
-      // Identity exists — fetch from appropriate collection
-      let userData: any;
-      switch (identity.role) {
-        case "CLIENT":
-          userData = await ClientModel.findById(identity.userId).select(
-            "+password",
-          );
-          break;
-        case "ARTISAN":
-          userData = await ArtisanModel.findById(identity.userId).select(
-            "+password",
-          );
-          break;
-        case "ADMIN":
-          userData = await AdminModel.findById(identity.userId).select(
-            "+password",
-          );
-          break;
-      }
+      const roles = this.rolesOf(identity);
+      const roleToLoad: UserRole | undefined =
+        preferredRole && roles.includes(preferredRole)
+          ? preferredRole
+          : (identity.lastActiveRole as UserRole) &&
+              roles.includes(identity.lastActiveRole as UserRole)
+            ? (identity.lastActiveRole as UserRole)
+            : roles[0];
+
+      const userData = roleToLoad
+        ? await (this.modelFor(roleToLoad) as any)
+            .findById(identity.userId)
+            .select("+password")
+        : null;
 
       if (!userData) {
         // Orphaned identity — clean up and fall through to direct search
@@ -408,9 +326,9 @@ export class UserRepositoryImpl implements IUserRepository {
       await UserIdentityModel.findOneAndUpdate(
         { email: normalizedEmail },
         {
-          email: normalizedEmail,
-          userId: userData._id.toString(),
-          role: foundRole,
+          $set: { email: normalizedEmail, userId: userData._id.toString() },
+          $setOnInsert: { role: foundRole, lastActiveRole: foundRole },
+          $addToSet: { roles: foundRole },
         },
         { upsert: true },
       );
@@ -424,6 +342,31 @@ export class UserRepositoryImpl implements IUserRepository {
     }
 
     return this.toDomain(userData);
+  }
+
+  /**
+   * Roles this person has (e.g. ["CLIENT", "ARTISAN"]).
+   * Old identity records only have the single `role` field — treat that as a 1-item list.
+   */
+  private rolesOf(identity: any): UserRole[] {
+    if (Array.isArray(identity?.roles) && identity.roles.length > 0) {
+      return identity.roles as UserRole[];
+    }
+    return identity?.role ? [identity.role as UserRole] : [];
+  }
+
+  /** All roles a user id has, read from the identity registry. */
+  async getRoles(userId: string): Promise<UserRole[]> {
+    const identity = await UserIdentityModel.findOne({ userId });
+    return this.rolesOf(identity);
+  }
+
+  /** Remember which role the user is currently using (used as login default). */
+  async setLastActiveRole(userId: string, role: UserRole): Promise<void> {
+    await UserIdentityModel.updateOne(
+      { userId },
+      { $set: { lastActiveRole: role } },
+    );
   }
 
   async find(
@@ -509,7 +452,7 @@ export class UserRepositoryImpl implements IUserRepository {
     console.log(`Adding product for client ${clientId}:`, product);
 
     // Get current user
-    const user = await this.findById(clientId);
+    const user = await this.findById(clientId, "CLIENT");
     if (!user) {
       throw new BadRequestError("Client not found");
     }
@@ -674,7 +617,7 @@ export class UserRepositoryImpl implements IUserRepository {
         suspensionReason,
         suspendedBy,
         suspendedAt,
-      );
+      ).withWorkshop(data.workshop);
     } else if (data.role === "ADMIN") {
       user = UserAggregate.createAdmin(
         data._id.toString(),
@@ -995,7 +938,7 @@ export class UserRepositoryImpl implements IUserRepository {
     console.log(`Adding certificate for artisan ${artisanId}:`, certificate);
 
     // Get current user
-    const user = await this.findById(artisanId);
+    const user = await this.findById(artisanId, "ARTISAN");
     if (!user) {
       throw new BadRequestError("Artisan not found");
     }
@@ -1027,7 +970,7 @@ export class UserRepositoryImpl implements IUserRepository {
       `Removing certificate ${certificateId} for artisan ${artisanId}`,
     );
 
-    const user = await this.findById(artisanId);
+    const user = await this.findById(artisanId, "ARTISAN");
     if (!user) {
       throw new BadRequestError("Artisan not found");
     }
@@ -1060,7 +1003,7 @@ export class UserRepositoryImpl implements IUserRepository {
       `Updating certificate ${certificateId} status to ${status} for artisan ${artisanId}`,
     );
 
-    const user = await this.findById(artisanId);
+    const user = await this.findById(artisanId, "ARTISAN");
     if (!user) {
       throw new BadRequestError("Artisan not found");
     }
@@ -1244,7 +1187,12 @@ export class UserRepositoryImpl implements IUserRepository {
 
       // ── FIXED: verified = has at least one APPROVED certificate ─
       ArtisanModel.countDocuments({
-        "certificates.status": "APPROVED",
+        certificates: {
+          $elemMatch: {
+            status: "APPROVED",
+            kind: { $in: ["SKILL", "GOVERNMENT_ID", null] },
+          },
+        },
       }),
       ArtisanModel.find(filter)
         .select(
@@ -1270,7 +1218,9 @@ export class UserRepositoryImpl implements IUserRepository {
         location: a.location || "",
         rating: a.rating || 0,
         isVerifiedArtisan: (a.certificates || []).some(
-          (cert: any) => cert.status === "APPROVED",
+          (cert: any) =>
+            cert.status === "APPROVED" &&
+            ["SKILL", "GOVERNMENT_ID"].includes(cert.kind ?? "SKILL"),
         ),
         isSuspended: a.isSuspended || false,
         createdAt: a.createdAt,
@@ -1655,93 +1605,3 @@ export class UserRepositoryImpl implements IUserRepository {
     return { users: allUsers, total };
   }
 }
-/*
-  async getNewSignups(period: "today" | "week" | "month" = "today"): Promise<{
-    clients: number;
-    artisans: number;
-    total: number;
-    period: string;
-  }> {
-    const now = new Date();
-    let startDate: Date;
-
-    switch (period) {
-      case "today":
-        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        break;
-      case "week":
-        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        break;
-      case "month":
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        break;
-      default:
-        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    }
-
-    const [clients, artisans] = await Promise.all([
-      ClientModel.countDocuments({ createdAt: { $gte: startDate } }),
-      ArtisanModel.countDocuments({ createdAt: { $gte: startDate } }),
-    ]);
-
-    return {
-      clients,
-      artisans,
-      total: clients + artisans,
-      period,
-    };
-  }
-    */
-/*
-  async getNewSignups(period: "today" | "week" | "month" = "today"): Promise<{
-    clients: number;
-    artisans: number;
-    total: number;
-    period: string;
-  }> {
-    const now = new Date();
-
-    let startDate: Date;
-
-    switch (period) {
-      case "today":
-        startDate = new Date();
-        startDate.setHours(0, 0, 0, 0);
-        break;
-
-      case "week":
-        startDate = new Date();
-        startDate.setDate(now.getDate() - 7);
-        break;
-
-      case "month":
-        startDate = new Date();
-        startDate.setMonth(now.getMonth() - 1);
-        break;
-
-      default:
-        startDate = new Date();
-        startDate.setHours(0, 0, 0, 0);
-    }
-
-    const filter = {
-      createdAt: {
-        $gte: startDate,
-        $lte: now,
-      },
-    };
-
-    const [clients, artisans] = await Promise.all([
-      ClientModel.countDocuments(filter),
-      ArtisanModel.countDocuments(filter),
-    ]);
-
-    return {
-      clients,
-      artisans,
-      total: clients + artisans,
-      period,
-    };
-  }
-}
-*/

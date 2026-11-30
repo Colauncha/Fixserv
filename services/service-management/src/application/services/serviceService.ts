@@ -23,6 +23,37 @@ import { SkillSet } from "../../modules-from-other-services/domain/value-objects
 import { IOfferedServiceRepository } from "../../domain/repository/offeredServiceRepository";
 import { OfferedService } from "../../domain/entities/offeredService";
 import { ArtisanClient } from "../../infrastructure/reuseableWrapper/artisanClient";
+import { ServiceUpdates } from "../../domain/repository/serviceRepository";
+import {
+  normalizeTrade,
+  parsePricingType,
+  parseServiceModes,
+  resolvePrice,
+  toTitleKey,
+} from "../../domain/value-objects/serviceOptions";
+import { serviceToJson } from "../../infrastructure/persistence/serviceMapper";
+import { PriceInsightsService } from "./priceInsightsService";
+
+export interface AddServiceInput {
+  title: string;
+  pricingType?: unknown; // STARTING_FROM (default) | QUOTE_AFTER_INSPECTION
+  price?: unknown; // "From ₦15,000" — required for STARTING_FROM
+  serviceModes?: unknown; // ["WORKSHOP_DROP_OFF", "HOME_VISIT"]
+  trade?: string; // one of the artisan's categories
+  description?: string;
+  bio?: string;
+  estimatedDuration?: string;
+  rating?: number;
+}
+
+// Artisan categories come back as [{ name }] (or plain strings on old data)
+function artisanTradeNames(artisan: any): string[] {
+  return (artisan?.categories ?? [])
+    .map((c: any) => (typeof c === "string" ? c : c?.name))
+    .filter(Boolean)
+    .map((n: string) => normalizeTrade(n)!) // same codes as the service's trade
+    .filter((code: string) => code !== "GENERAL"); // signup placeholder
+}
 
 export class ServiceService {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
@@ -34,6 +65,7 @@ export class ServiceService {
     private offeredServiceRepository: IOfferedServiceRepository,
   ) {}
 
+  // Old positional signature (web app + tests) — delegates to addService
   async createService(
     artisanId: string,
     title: string,
@@ -43,12 +75,53 @@ export class ServiceService {
     estimatedDuration: string,
     rating: number,
   ): Promise<Service> {
+    return this.addService(artisanId, {
+      title,
+      description,
+      bio,
+      price,
+      estimatedDuration,
+      rating,
+    });
+  }
+
+  // "Add a service" sheet. Only title + pricing are required; description,
+  // bio and duration get sensible defaults (other services' read models
+  // require them).
+  async addService(
+    artisanId: string,
+    input: AddServiceInput,
+  ): Promise<Service> {
+    const title = String(input.title ?? "").trim();
+    if (title.length < 2 || title.length > 80) {
+      throw new BadRequestError("Service name must be 2–80 characters");
+    }
+    const pricingType = parsePricingType(input.pricingType);
+    const price = resolvePrice(pricingType, input.price);
+    const serviceModes = parseServiceModes(input.serviceModes);
+    const trade = normalizeTrade(input.trade);
+
     // const artisan = await this.artisanRepository.findById(artisanId);
     const artisan = await ArtisanClient.getArtisanById(artisanId);
 
     if (!artisan || artisan.role !== "ARTISAN") {
       throw new BadRequestError("Invalid artisan ID");
     }
+
+    // The trade must be one the artisan has on their profile ("Your trade")
+    const artisanTrades = artisanTradeNames(artisan);
+    if (trade && artisanTrades.length > 0 && !artisanTrades.includes(trade)) {
+      throw new BadRequestError(
+        `Add "${trade}" to your trades first (POST /api/category/my-trades { "trade": "${trade}" })`,
+      );
+    }
+
+    if (await this.serviceRepository.findByArtisanAndTitle(artisanId, title)) {
+      throw new BadRequestError(
+        `You already offer "${title}" — edit it instead`,
+      );
+    }
+
     // Fetch artisan's skillSet
     const artisanSkillSet =
       // await this.artisanRepository.getArtisanSkillSet(artisanId);
@@ -60,10 +133,19 @@ export class ServiceService {
     const service = new Service(
       uuidv4(),
       artisanId,
-      new ServiceDetails(title, description, bio, price, estimatedDuration),
+      new ServiceDetails(
+        title,
+        input.description?.trim() || title,
+        input.bio?.trim() || "",
+        price,
+        input.estimatedDuration?.trim() || "Varies",
+      ),
       true,
-      rating,
+      Number(input.rating) || 0,
       artisanSkillSet,
+      pricingType,
+      serviceModes,
+      trade,
     );
 
     await this.serviceRepository.save(service);
@@ -83,6 +165,9 @@ export class ServiceService {
           skillSet: service.skillSet.toArray(),
           isActive: service.isActive,
           rating: service.rating,
+          pricingType: service.pricingType,
+          serviceModes: service.serviceModes,
+          trade: service.trade,
         }),
       );
       console.log(`✅ ServiceCreatedEvent published: ${service.id}`);
@@ -112,6 +197,21 @@ export class ServiceService {
     return this.serviceRepository.findByArtisanId(artisanId);
   }
 
+  // "Services you offer" list: each service + "Typical: ₦10k – ₦45k"
+  async listArtisanServicesWithInsights(
+    artisanId: string,
+    insights: PriceInsightsService,
+  ) {
+    const services = await this.serviceRepository.findByArtisanId(artisanId);
+    const ranges = await insights.typicalRanges(
+      services.map((s) => s.details.title),
+    );
+    return services.map((s) => ({
+      ...serviceToJson(s),
+      typicalRange: ranges.get(toTitleKey(s.details.title)) ?? null,
+    }));
+  }
+
   async getServiceById(id: string): Promise<Service> {
     // const service = await this.serviceRepository.findById(id);
     const service = await serviceLoader.load(id);
@@ -122,23 +222,11 @@ export class ServiceService {
   }
   async updateService(
     serviceId: string,
-    updates: {
-      title?: string;
-      description?: string;
-      bio?: string;
-      price?: number;
-      estimatedDuration?: string;
-      isActive?: boolean;
-    },
+    updates: ServiceUpdates,
     callerArtisanId: string,
   ): Promise<Service> {
     if (Object.keys(updates).length === 0) {
       throw new BadRequestError("No update fields provided");
-    }
-
-    // Validate price if provided
-    if (updates.price !== undefined && updates.price <= 0) {
-      throw new BadRequestError("Price must be a positive number");
     }
 
     // Get existing service to validate
@@ -152,6 +240,39 @@ export class ServiceService {
       throw new BadRequestError(
         "Login as the artisan associated with this service",
       );
+    }
+
+    // Pricing is validated as a pair: switching to "Quote after inspection"
+    // clears the price; a fixed price must stay > 0.
+    if (updates.pricingType !== undefined || updates.price !== undefined) {
+      const pricingType = parsePricingType(
+        updates.pricingType ?? existingService.pricingType,
+      );
+      updates.pricingType = pricingType;
+      updates.price = resolvePrice(
+        pricingType,
+        updates.price ?? existingService.details.price,
+      );
+    }
+    if (updates.serviceModes !== undefined) {
+      updates.serviceModes = parseServiceModes(updates.serviceModes);
+    }
+    if (updates.trade !== undefined) {
+      updates.trade = normalizeTrade(updates.trade);
+    }
+    if (updates.title !== undefined) {
+      const title = String(updates.title).trim();
+      if (title.length < 2 || title.length > 80) {
+        throw new BadRequestError("Service name must be 2–80 characters");
+      }
+      const clash = await this.serviceRepository.findByArtisanAndTitle(
+        callerArtisanId,
+        title,
+      );
+      if (clash && clash.id !== serviceId) {
+        throw new BadRequestError(`You already offer "${title}"`);
+      }
+      updates.title = title;
     }
 
     // Apply updates

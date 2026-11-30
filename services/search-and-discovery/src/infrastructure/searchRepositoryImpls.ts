@@ -1,3 +1,4 @@
+import { Model } from "mongoose";
 import {
   PaginatedResult,
   searchRepository,
@@ -7,202 +8,87 @@ import { ServiceModel } from "../modules-from-service-management/serviceModel";
 import { ArtisanModel } from "./persistence/models/artisan";
 import { redis, connectRedis } from "@fixserv-colauncha/shared";
 import { makeSearchKey } from "./utils/cacheKey";
+import {
+  escapeRegex,
+  fallbackConditions,
+  normalizeSearchTerm,
+} from "./utils/searchText";
+
+// How it searches (both artisans and services):
+//  1. $text query on the text index (fast, any word order, stemming:
+//     "repairs" finds "repair"), ranked by relevance score.
+//  2. Cross-match: artisans whose SERVICES match, and services whose ARTISAN
+//     matches (by name/skills), are included too.
+//  3. If (1)+(2) find nothing, fall back to word-prefix regex
+//     ("plumber" -> /\bplumb/ finds "Plumbing"). Only runs on zero results.
+
+const CACHE_TTL_SECONDS = 60;
+// Max ids pulled from the other collection for the cross-match
+const CROSS_MATCH_LIMIT = 500;
+// Best match first; ties broken by rating, then a stable order for paging
+const TEXT_SORT = { score: { $meta: "textScore" }, rating: -1, _id: 1 };
 
 export class searchRepositoryImpls implements searchRepository {
-  private escapeRegex(text: string): string {
-    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
-  private createSearchConditions(searchTerm: string, fields: string[]): any[] {
-    const conditions: any[] = [];
-    const trimmed = searchTerm.trim().toLowerCase();
-
-    if (!trimmed) return conditions;
-
-    fields.forEach((field) => {
-      // 1. Exact phrase search (case insensitive)
-      conditions.push({
-        [field]: { $regex: this.escapeRegex(trimmed), $options: "i" },
-      });
-
-      // 2. Handle space-separated words - require ALL words to be present
-      const words = trimmed.split(/\s+/).filter((word) => word.length > 1);
-      if (words.length > 1) {
-        // Create regex that requires ALL words to be present (in any order)
-        const allWordsRegex = words
-          .map((word) => `(?=.*${this.escapeRegex(word)})`)
-          .join("");
-        conditions.push({
-          [field]: {
-            $regex: `^${allWordsRegex}.*`,
-            $options: "i",
-          },
-        });
-      }
-
-      // 3. Handle concatenated search like "walletartisan" -> "wallet artisan"
-      if (trimmed.length > 4 && !trimmed.includes(" ")) {
-        // Try common word boundaries
-        const commonBreakPoints = [3, 4, 5, 6];
-        commonBreakPoints.forEach((breakPoint) => {
-          if (breakPoint < trimmed.length - 1) {
-            const firstPart = trimmed.substring(0, breakPoint);
-            const secondPart = trimmed.substring(breakPoint);
-
-            if (firstPart.length >= 2 && secondPart.length >= 2) {
-              // Match "firstpart.*secondpart" pattern
-              conditions.push({
-                [field]: {
-                  $regex: `${this.escapeRegex(firstPart)}.*${this.escapeRegex(
-                    secondPart,
-                  )}`,
-                  $options: "i",
-                },
-              });
-            }
-          }
-        });
-      }
-    });
-
-    return conditions;
-  }
-
   async searchArtisans(
     keyword: string,
     filters: SearchFilter,
     page = 1,
     limit = 20,
   ): Promise<PaginatedResult<any>> {
-    const cacheKey = makeSearchKey("artisan", keyword, filters, page, limit);
+    const term = normalizeSearchTerm(keyword);
+    const cacheKey = makeSearchKey("artisan", term, filters, page, limit);
+    const cached = await this.getCached(cacheKey);
+    if (cached) return cached;
 
-    await connectRedis();
-
-    if (!redis) throw new Error("Redis connection failed");
-
-    const cached = await redis.get(cacheKey);
-    if (cached) return JSON.parse(cached);
-
-    //console.log("Search keyword:", keyword);
-    //console.log("Cache key:", cacheKey);
-
-    const query: any = {
-      role: "ARTISAN",
-    };
-
-    // Only add search conditions if keyword is provided
-    if (keyword?.trim()) {
-      const searchTerm = keyword.trim();
-      const searchConditions: any[] = [];
-
-      // console.log("Processing search term:", searchTerm);
-
-      // Create search conditions for relevant fields
-      const fieldConditions = this.createSearchConditions(searchTerm, [
-        "fullName",
-        "businessName",
-      ]);
-      searchConditions.push(...fieldConditions);
-
-      // Special handling for skillSet array field
-      const words = searchTerm
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w.length > 1);
-
-      // For skillSet, search for the exact term and ALL individual words must match
-      searchConditions.push({
-        skillSet: { $regex: this.escapeRegex(searchTerm), $options: "i" },
-      });
-
-      // If multiple words, require ALL words to be present in skillSet
-      if (words.length > 1) {
-        const allWordsRegex = words
-          .map((word) => `(?=.*${this.escapeRegex(word)})`)
-          .join("");
-        searchConditions.push({
-          skillSet: {
-            $regex: `^${allWordsRegex}.*`,
-            $options: "i",
-          },
-        });
-      }
-
-      // ADDITION: Find artisans whose services match the search term
-      try {
-        const serviceSearchConditions = this.createSearchConditions(
-          searchTerm,
-          ["title", "description"],
-        );
-
-        if (serviceSearchConditions.length > 0) {
-          const matchingServices = await ServiceModel.find({
-            isActive: true,
-            $or: serviceSearchConditions,
-          })
-            .select("artisanId")
-            .lean();
-
-          if (matchingServices.length > 0) {
-            searchConditions.push({
-              _id: {
-                $in: matchingServices.map((s) => s.artisanId),
-              },
-            });
-          }
-        }
-      } catch (error) {
-        console.log("Error finding artisans by service match:", error);
-      }
-
-      if (searchConditions.length > 0) {
-        query.$or = searchConditions;
-        //console.log("Search query:", JSON.stringify(query, null, 2));
-      }
-    }
-
-    // Apply additional filters
+    const base: any = { role: "ARTISAN" };
     if (filters.location) {
-      query.location = { $regex: filters.location, $options: "i" };
+      base.location = { $regex: escapeRegex(filters.location), $options: "i" };
     }
-    if (filters.rating) {
-      query.rating = { $gte: filters.rating };
-    }
-    if (filters.isAvailableNow) {
-      appendAvailabilityQuery(query);
-    }
+    if (filters.rating) base.rating = { $gte: Number(filters.rating) };
+    if (filters.isAvailableNow) appendAvailabilityQuery(base);
 
-    const skip = (page - 1) * limit;
+    let result: PaginatedResult<any>;
 
-    try {
-      // console.log("Final query:", JSON.stringify(query, null, 2));
+    if (!term) {
+      result = await this.paginate(ArtisanModel, base, { rating: -1, _id: 1 }, page, limit);
+    } else {
+      // Artisans offering a matching service ("screen repair" -> their ids)
+      const viaServices = await this.idsMatching(
+        ServiceModel,
+        { isActive: true, $text: { $search: term } },
+        "artisanId",
+      );
 
-      const [data, total] = await Promise.all([
-        ArtisanModel.find(query)
-          .lean()
-          .skip(skip)
-          .limit(limit)
-          .sort({ createdAt: -1 }),
-        ArtisanModel.countDocuments(query),
-      ]);
-
-      // console.log(`Found ${total} artisans matching search criteria`);
-
-      const result = {
-        data,
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
+      const query = {
+        ...base,
+        $or: [
+          { $text: { $search: term } },
+          ...(viaServices.length ? [{ _id: { $in: viaServices } }] : []),
+        ],
       };
+      result = await this.paginateText(ArtisanModel, query, page, limit);
 
-      // Cache for 60 seconds
-      await redis.setEx(cacheKey, 60, JSON.stringify(result));
-      return result;
-    } catch (error) {
-      console.error("Artisan search error:", error);
-      throw error;
+      if (result.total === 0) {
+        const conditions = fallbackConditions(term, [
+          "fullName",
+          "businessName",
+          "skillSet",
+          "categories",
+        ]);
+        if (conditions.length) {
+          result = await this.paginate(
+            ArtisanModel,
+            { ...base, $or: conditions },
+            { rating: -1, _id: 1 },
+            page,
+            limit,
+          );
+        }
+      }
     }
+
+    await this.setCached(cacheKey, result);
+    return result;
   }
 
   async searchServices(
@@ -211,201 +97,161 @@ export class searchRepositoryImpls implements searchRepository {
     page = 1,
     limit = 20,
   ): Promise<PaginatedResult<any>> {
-    const cacheKey = makeSearchKey("service", keyword, filters, page, limit);
-    await connectRedis();
-    if (!redis) throw new Error("Redis connection failed");
-    const cached = await redis.get(cacheKey);
-    if (cached) return JSON.parse(cached);
+    const term = normalizeSearchTerm(keyword);
+    const cacheKey = makeSearchKey("service", term, filters, page, limit);
+    const cached = await this.getCached(cacheKey);
+    if (cached) return cached;
 
-    //console.log("Service search keyword:", keyword);
-    //console.log("Cache key:", cacheKey);
+    const base: any = { isActive: true };
 
-    const query: any = {
-      isActive: true,
-    };
-
-    if (keyword?.trim()) {
-      const searchTerm = keyword.trim();
-      const serviceSearchConditions: any[] = [];
-
-      // console.log("Processing service search term:", searchTerm);
-
-      // Search in service fields
-      const serviceFieldConditions = this.createSearchConditions(searchTerm, [
-        "title",
-        "description",
-      ]);
-      serviceSearchConditions.push(...serviceFieldConditions);
-
-      // Find artisans that match the search term
-      const artisanSearchConditions = this.createSearchConditions(searchTerm, [
-        "fullName",
-        "businessName",
-      ]);
-
-      // Add skillSet search for artisans
-      const words = searchTerm
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w.length > 1);
-
-      // For skillSet, search for the exact term
-      artisanSearchConditions.push({
-        skillSet: { $regex: this.escapeRegex(searchTerm), $options: "i" },
-      });
-
-      // If multiple words, require ALL words to be present in skillSet
-      if (words.length > 1) {
-        const allWordsRegex = words
-          .map((word) => `(?=.*${this.escapeRegex(word)})`)
-          .join("");
-        artisanSearchConditions.push({
-          skillSet: {
-            $regex: `^${allWordsRegex}.*`,
-            $options: "i",
-          },
-        });
-      }
-
-      if (artisanSearchConditions.length > 0) {
-        const matchingArtisans = await ArtisanModel.find({
-          role: "ARTISAN",
-          $or: artisanSearchConditions,
-        })
-          .select("_id")
-          .lean();
-
-        if (matchingArtisans.length > 0) {
-          serviceSearchConditions.push({
-            artisanId: {
-              // $in: matchingArtisans.map((a) => a._id),
-              $in: matchingArtisans.map((a) => a._id.toString()),
-            },
-          });
-        }
-      }
-
-      if (serviceSearchConditions.length > 0) {
-        query.$or = serviceSearchConditions;
-        // console.log("Service search query:", JSON.stringify(query, null, 2));
-      }
+    if (filters.minPrice || filters.maxPrice) {
+      base.price = {};
+      if (filters.minPrice) base.price.$gte = Number(filters.minPrice);
+      if (filters.maxPrice) base.price.$lte = Number(filters.maxPrice);
     }
+    if (filters.rating) base.rating = { $gte: Number(filters.rating) };
 
-    // Apply category/location filters
+    // Category / location live on the artisan, so resolve them to artisan ids
     if (filters.category || filters.location) {
       const artisanQ: any = { role: "ARTISAN" };
-      if (filters.category) artisanQ.skillSet = { $in: [filters.category] };
-      if (filters.location)
-        artisanQ.location = { $regex: filters.location, $options: "i" };
-
-      const artisanIds = await ArtisanModel.find(artisanQ).select("_id").lean();
-
-      if (!artisanIds.length) {
-        return { data: [], total: 0, page, limit, totalPages: 0 };
+      if (filters.category) {
+        const rx = new RegExp(`^${escapeRegex(filters.category)}$`, "i");
+        artisanQ.$or = [{ skillSet: rx }, { categories: rx }];
+      }
+      if (filters.location) {
+        artisanQ.location = {
+          $regex: escapeRegex(filters.location),
+          $options: "i",
+        };
       }
 
-      if (query.$or) {
-        query.$and = [
-          { $or: query.$or },
-          { artisanId: { $in: artisanIds.map((a) => a._id) } },
-        ];
-        delete query.$or;
-      } else {
-        query.artisanId = { $in: artisanIds.map((a) => a._id) };
+      const artisans = await ArtisanModel.find(artisanQ).select("_id").lean();
+      if (!artisans.length) {
+        const empty = { data: [], total: 0, page, limit, totalPages: 0 };
+        await this.setCached(cacheKey, empty);
+        return empty;
       }
+      base.artisanId = { $in: artisans.map((a: any) => String(a._id)) };
     }
 
-    // Apply other filters
-    if (filters.minPrice || filters.maxPrice) {
-      query.price = {};
-      if (filters.minPrice) query.price.$gte = filters.minPrice;
-      if (filters.maxPrice) query.price.$lte = filters.maxPrice;
-    }
+    let result: PaginatedResult<any>;
 
-    if (filters.rating) {
-      query.rating = { $gte: filters.rating };
-    }
+    if (!term) {
+      result = await this.paginate(ServiceModel, base, { createdAt: -1, _id: 1 }, page, limit);
+    } else {
+      // Services belonging to artisans whose name/skills match ("John")
+      const viaArtisans = await this.idsMatching(
+        ArtisanModel,
+        { role: "ARTISAN", $text: { $search: term } },
+        "_id",
+      );
 
-    const skip = (page - 1) * limit;
-
-    try {
-      // console.log("Final service query:", JSON.stringify(query, null, 2));
-
-      const [data, total] = await Promise.all([
-        ServiceModel.find(query)
-          .lean()
-          .skip(skip)
-          .limit(limit)
-          .sort({ createdAt: -1 }),
-        ServiceModel.countDocuments(query),
-      ]);
-
-      // console.log(`Found ${total} services matching search criteria`);
-
-      const result = {
-        data,
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
+      const query = {
+        ...base,
+        $or: [
+          { $text: { $search: term } },
+          ...(viaArtisans.length ? [{ artisanId: { $in: viaArtisans } }] : []),
+        ],
       };
+      result = await this.paginateText(ServiceModel, query, page, limit);
 
-      await redis.setEx(cacheKey, 60, JSON.stringify(result));
-      return result;
-    } catch (error) {
-      console.error("Service search error:", error);
-      throw error;
+      if (result.total === 0) {
+        const conditions = fallbackConditions(term, [
+          "title",
+          "description",
+          "skillSet",
+        ]);
+        if (conditions.length) {
+          result = await this.paginate(
+            ServiceModel,
+            { ...base, $or: conditions },
+            { rating: -1, _id: 1 },
+            page,
+            limit,
+          );
+        }
+      }
+    }
+
+    await this.setCached(cacheKey, result);
+    return result;
+  }
+
+  // ---------- helpers ----------
+
+  private async paginate(
+    model: Model<any>,
+    query: any,
+    sort: any,
+    page: number,
+    limit: number,
+  ): Promise<PaginatedResult<any>> {
+    const skip = (page - 1) * limit;
+    const [data, total] = await Promise.all([
+      model.find(query).sort(sort).skip(skip).limit(limit).lean(),
+      model.countDocuments(query),
+    ]);
+    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  // $text query; if it fails (e.g. text index missing) return empty so the
+  // regex fallback below still answers the search
+  private async paginateText(
+    model: Model<any>,
+    query: any,
+    page: number,
+    limit: number,
+  ): Promise<PaginatedResult<any>> {
+    try {
+      return await this.paginate(model, query, TEXT_SORT, page, limit);
+    } catch (error: any) {
+      console.error(`Text search failed, using fallback: ${error.message}`);
+      return { data: [], total: 0, page, limit, totalPages: 0 };
+    }
+  }
+
+  // Distinct values of `field` for docs matching `query` (capped)
+  private async idsMatching(
+    model: Model<any>,
+    query: any,
+    field: string,
+  ): Promise<string[]> {
+    try {
+      const docs = await model
+        .find(query)
+        .select(field)
+        .limit(CROSS_MATCH_LIMIT)
+        .lean();
+      return [...new Set(docs.map((d: any) => String(d[field])))];
+    } catch (error: any) {
+      console.error(`Cross-match lookup failed: ${error.message}`);
+      return [];
+    }
+  }
+
+  // Cache errors must never break search — just skip the cache
+  private async getCached(key: string): Promise<PaginatedResult<any> | null> {
+    try {
+      await connectRedis();
+      const hit = redis ? await redis.get(key) : null;
+      return hit ? JSON.parse(hit) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async setCached(key: string, value: PaginatedResult<any>) {
+    try {
+      if (redis) {
+        await redis.setEx(key, CACHE_TTL_SECONDS, JSON.stringify(value));
+      }
+    } catch {
+      /* ignore */
     }
   }
 }
 
-// Helper for "isAvailableNow"
-/*
-function appendAvailabilityQuery(q: any) {
-  const now = new Date();
-  const currentDay = now
-    .toLocaleString("en-US", { weekday: "long" })
-    .toLowerCase();
-  const currentTime = now.getHours() * 100 + now.getMinutes();
-
-  q[`businessHours._schedule.${currentDay}.open`] = { $ne: "closed" };
-  q[`businessHours._schedule.${currentDay}.close`] = { $ne: "closed" };
-
-  // Convert time strings to numbers for comparison
-  q.$expr = {
-    $and: [
-      {
-        $lte: [
-          {
-            $toInt: {
-              $replaceAll: {
-                input: `$businessHours._schedule.${currentDay}.open`,
-                find: ":",
-                with: "",
-              },
-            },
-          },
-          currentTime,
-        ],
-      },
-      {
-        $gte: [
-          {
-            $toInt: {
-              $replaceAll: {
-                input: `$businessHours._schedule.${currentDay}.close`,
-                find: ":",
-                with: "",
-              },
-            },
-          },
-          currentTime,
-        ],
-      },
-    ],
-  };
-}
-*/
+// Helper for "isAvailableNow" — adds today's opening-hours condition to q
 function appendAvailabilityQuery(q: any) {
   const now = new Date();
   const currentDay = now

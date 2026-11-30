@@ -23,8 +23,11 @@ export class OrderAggregate {
     deviceBrand: string,
     deviceModel: string,
     serviceRequired: string,
+    // Optional pre-generated id (quote bookings reserve the order id first
+    // so a crash mid-booking can be recovered). Defaults to a new uuid.
+    presetId?: string,
   ) {
-    const id = uuidv4();
+    const id = presetId ?? uuidv4();
     const now = new Date();
     const responseDeadline = new Date(now.getTime() + 24 * 60 * 60 * 1000); // 24 hours
     const order = new Order(

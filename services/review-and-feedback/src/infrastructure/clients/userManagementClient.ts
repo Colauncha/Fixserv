@@ -7,7 +7,10 @@ export class UserManagementClient {
     artisanId: string,
   ): Promise<{ exists: boolean; rating?: number }> {
     try {
-      const response = await this.httpClient.get(`/user/${artisanId}`);
+      // ?role=ARTISAN — the same id may also have a CLIENT profile (no rating)
+      const response = await this.httpClient.get(
+        `/user/${artisanId}?role=ARTISAN`,
+      );
       return {
         exists: true,
         rating: response.data.rating,

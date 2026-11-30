@@ -1,4 +1,5 @@
 import { UserAggregate } from "../domain/aggregates/userAggregate";
+import { UserRole } from "../domain/repositories/userRepository";
 
 export interface IUserService {
   registerUser(
@@ -34,8 +35,21 @@ export interface IUserService {
 export interface IAuthService {
   login(
     email: string,
-    password: string
-  ): Promise<{ user: UserAggregate; BearerToken: string }>;
+    password: string,
+    role?: UserRole
+  ): Promise<{ user: UserAggregate; BearerToken: string; roles: UserRole[] }>;
 
-  findUserById(id: string): Promise<UserAggregate>;
+  findUserById(id: string, role?: UserRole): Promise<UserAggregate>;
+
+  addRole(
+    userId: string,
+    currentRole: UserRole,
+    targetRole: UserRole,
+    profileData?: any
+  ): Promise<{ user: UserAggregate; BearerToken: string; roles: UserRole[] }>;
+
+  switchRole(
+    userId: string,
+    targetRole: UserRole
+  ): Promise<{ user: UserAggregate; BearerToken: string; roles: UserRole[] }>;
 }

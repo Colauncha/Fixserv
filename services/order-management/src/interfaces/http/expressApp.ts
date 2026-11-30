@@ -11,6 +11,8 @@ import { NotFoundError } from "@fixserv-colauncha/shared";
 import { errorHandler } from "@fixserv-colauncha/shared";
 import { orderRouter } from "./routes/orderRoute";
 import { baseOrderRouter } from "./routes/baseOrderRoute";
+import { jobRequestRouter } from "./routes/jobRequestRoute";
+import { chatRouter } from "./routes/chatRoute";
 import rootRouter from "./routes/rootRoutes";
 
 const app = express();
@@ -47,6 +49,9 @@ app.use(morgan("dev"));
 // };
 
 app.use("/order", rootRouter);
+// Must come BEFORE /api/orders so "/requests/..." isn't taken as an :orderId
+app.use("/api/orders/requests", jobRequestRouter);
+app.use("/api/orders/chats", chatRouter);
 app.use("/api/orders", orderRouter);
 app.use("/api/baseOrders", baseOrderRouter);
 

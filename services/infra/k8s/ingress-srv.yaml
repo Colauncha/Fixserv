@@ -141,6 +141,20 @@ spec:
                 name: order-management-srv
                 port:
                   number: 4004
+          - path: /api/orders/requests/?(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: order-management-srv
+                port:
+                  number: 4004
+          - path: /api/orders/chats/?(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: order-management-srv
+                port:
+                  number: 4004
           - path: /api/baseOrders/?(.*)
             pathType: ImplementationSpecific
             backend:
@@ -156,6 +170,14 @@ spec:
                 port:
                   number: 4005
           - path: /api/notifications/?(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: notifications-service-srv
+                port:
+                  number: 4006
+
+          - path: /api/notifications/token/?(.*)
             pathType: ImplementationSpecific
             backend:
               service:

@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { toPublicArtisanJSON } from "../../domain/value-objects/verification";
 import {
   redis,
   connectRedis,
@@ -22,6 +23,7 @@ import { Password } from "../../domain/value-objects/password";
 import { ArtisanUpdatedEvent } from "../../events/artisanUpdatedEvent";
 import { ClientModel } from "../../infrastructure/persistence/models/client";
 import { ArtisanModel } from "../../infrastructure/persistence/models/artisan";
+import { UserRole } from "../../domain/repositories/userRepository";
 
 export class AuthController {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
@@ -31,13 +33,15 @@ export class AuthController {
 
   async login(req: Request, res: Response): Promise<void> {
     try {
-      const { email, password } = req.body;
+      // `role` is optional: "CLIENT" | "ARTISAN". Omitted → last used role.
+      const { email, password, role } = req.body;
       if (!email || !password) {
         throw new BadRequestError("Email and password are required");
       }
-      const { user, BearerToken } = await this.authService.login(
+      const { user, BearerToken, roles } = await this.authService.login(
         email,
         password,
+        role,
       );
 
       res.cookie("jwt", BearerToken, {
@@ -49,7 +53,12 @@ export class AuthController {
 
       const response = this.userRepository.toJSON(user);
 
-      res.status(200).json({ data: { response, BearerToken } });
+      // roles      → which profiles this person has, e.g. ["CLIENT","ARTISAN"]
+      // activeRole → the profile this token is for
+      // The app uses these to show "Switch to Artisan" or "Become an Artisan".
+      res.status(200).json({
+        data: { response, BearerToken, roles, activeRole: user.role },
+      });
     } catch (error: any) {
       console.error("Login failed:", error);
       /*
@@ -85,6 +94,85 @@ export class AuthController {
     }
   }
 
+  /**
+   * POST /add-role   (logged in)
+   * body: { role: "ARTISAN" | "CLIENT", ...profile fields }
+   *   ARTISAN fields: businessName, location, skills[], businessHours
+   *   CLIENT fields:  deliveryAddress{}, servicePreferences[]
+   * Creates the second profile with the SAME id (same wallet) and
+   * returns a new token for that role.
+   */
+  async addRole(req: Request, res: Response): Promise<void> {
+    try {
+      const currentUser = req.currentUser!;
+      const { role, ...profileData } = req.body;
+
+      if (role !== "CLIENT" && role !== "ARTISAN") {
+        throw new BadRequestError('role must be "CLIENT" or "ARTISAN"');
+      }
+
+      const { user, BearerToken, roles } = await this.authService.addRole(
+        currentUser.id,
+        currentUser.role as UserRole,
+        role,
+        profileData,
+      );
+
+      res.status(201).json({
+        success: true,
+        message: `${role} profile created`,
+        data: {
+          response: this.userRepository.toJSON(user),
+          BearerToken,
+          roles,
+          activeRole: user.role,
+        },
+      });
+    } catch (error: any) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.message || "Failed to add role",
+      });
+    }
+  }
+
+  /**
+   * POST /switch-role   (logged in)
+   * body: { role: "ARTISAN" | "CLIENT" }
+   * Returns a new token for a role the user already has.
+   */
+  async switchRole(req: Request, res: Response): Promise<void> {
+    try {
+      const currentUser = req.currentUser!;
+      const { role } = req.body;
+
+      if (role !== "CLIENT" && role !== "ARTISAN") {
+        throw new BadRequestError('role must be "CLIENT" or "ARTISAN"');
+      }
+
+      const { user, BearerToken, roles } = await this.authService.switchRole(
+        currentUser.id,
+        role,
+      );
+
+      res.status(200).json({
+        success: true,
+        message: `Switched to ${role}`,
+        data: {
+          response: this.userRepository.toJSON(user),
+          BearerToken,
+          roles,
+          activeRole: user.role,
+        },
+      });
+    } catch (error: any) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.message || "Failed to switch role",
+      });
+    }
+  }
+
   async logout(req: Request, res: Response): Promise<void> {
     try {
       res.clearCookie("jwt", {
@@ -98,8 +186,11 @@ export class AuthController {
   async findUserById(req: Request, res: Response): Promise<void> {
     try {
       const id = req.params.id;
-      const user = await this.authService.findUserById(id);
-      res.status(200).json(user);
+      // Other services can ask for a specific profile: GET /user/:id?role=ARTISAN
+      const role = req.query.role as UserRole | undefined;
+      const user: any = await this.authService.findUserById(id, role);
+      // Public route: no ID / workshop documents, no exact workshop address
+      res.status(200).json(toPublicArtisanJSON(user?.toJSON ? user.toJSON() : user));
     } catch (error) {
       res.status(400).json({ message: "User not found" });
     }
@@ -108,11 +199,11 @@ export class AuthController {
   async findUserByEmail(req: Request, res: Response): Promise<void> {
     try {
       const email = req.params.email;
-      const user = await this.authService.findUserByEmail(email);
+      const user: any = await this.authService.findUserByEmail(email);
       if (!user) {
         throw new BadRequestError("User not found");
       }
-      res.status(200).json(user);
+      res.status(200).json(toPublicArtisanJSON(user?.toJSON ? user.toJSON() : user));
     } catch (error: any) {
       res.status(400).json({ message: error.message || "User not found" });
     }
@@ -152,8 +243,11 @@ export class AuthController {
         throw new BadRequestError("Unauthorized to update this user");
       }
 
-      // Get existing user
-      const existingUser = await this.authService.findUserById(id);
+      // Get the profile for the role in the token (CLIENT or ARTISAN)
+      const existingUser = await this.authService.findUserById(
+        id,
+        currentUser.role as UserRole,
+      );
       if (!existingUser) {
         throw new BadRequestError("User not found");
       }
@@ -245,7 +339,10 @@ export class AuthController {
       }
 
       // Re-fetch from DB (this will also repopulate cache)
-      const freshUser = await this.authService.findUserById(updatedUser.id);
+      const freshUser = await this.authService.findUserById(
+        updatedUser.id,
+        updatedUser.role as UserRole,
+      );
 
       await publishActivity({
         action: ACTIVITY_ACTIONS.USER_PROFILE_UPDATED,
@@ -370,7 +467,7 @@ export class AuthController {
         throw new BadRequestError("Invalid role");
       }
 
-      const { user, BearerToken, isNewUser } =
+      const { user, BearerToken, isNewUser, roles } =
         await this.authService.loginWithGoogle(idToken, role);
 
       res.status(200).json({
@@ -382,6 +479,8 @@ export class AuthController {
           user: this.userRepository.toJSON(user),
           token: BearerToken,
           isNewUser,
+          roles,
+          activeRole: user.role,
         },
       });
     } catch (error: any) {
@@ -792,10 +891,10 @@ export class AuthController {
 
     const [clients, artisans] = await Promise.all([
       ClientModel.find({ _id: { $in: userIds } })
-        .select("_id fullName email phoneNumber")
+        .select("_id fullName email phoneNumber profilePicture")
         .lean(),
       ArtisanModel.find({ _id: { $in: userIds } })
-        .select("_id fullName email businessName phoneNumber")
+        .select("_id fullName email businessName phoneNumber profilePicture")
         .lean(),
       //AdminModel.find({ _id: { $in: userIds } })
       //  .select("_id fullName email")
@@ -814,18 +913,25 @@ export class AuthController {
         fullName: u.fullName,
         email: u.email,
         phoneNumber: u.phoneNumber,
+        profilePicture: u.profilePicture ?? null,
         role: "CLIENT",
       };
     });
 
     artisans.forEach((u: any) => {
-      userMap[u._id.toString()] = {
-        id: u._id.toString(),
+      const id = u._id.toString();
+      // Same id may already be in the map as a CLIENT (dual-role user).
+      // Keep the artisan details (businessName) but report both roles.
+      const alsoClient = userMap[id]?.role === "CLIENT";
+      userMap[id] = {
+        id,
         fullName: u.fullName,
         email: u.email,
         phoneNumber: u.phoneNumber,
         businessName: u.businessName,
+        profilePicture: u.profilePicture ?? userMap[id]?.profilePicture ?? null,
         role: "ARTISAN",
+        roles: alsoClient ? ["CLIENT", "ARTISAN"] : ["ARTISAN"],
       };
     });
 
@@ -955,8 +1061,10 @@ export class AuthController {
         return;
       }
 
-      // Guard: only artisans have ratings
-      const user = await this.authService.findUserById(artisanId);
+      // Guard: only artisans have ratings (load the ARTISAN profile explicitly)
+      const user = await this.authService
+        .findUserById(artisanId, "ARTISAN")
+        .catch(() => null);
       if (!user || user.role !== "ARTISAN") {
         res.status(404).json({ success: false, message: "Artisan not found" });
         return;

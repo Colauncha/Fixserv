@@ -16,9 +16,32 @@ const ServiceSchema = new mongoose.Schema(
       type: [String],
       default: ["General repair"],
     },
+    // from service-management: "From ₦X" vs "Quote after inspection",
+    // where the artisan fixes it, and the trade
+    pricingType: { type: String },
+    serviceModes: { type: [String], default: undefined },
+    trade: { type: String },
   },
-  { timestamps: true },
+  // Indexes are created by ensureSearchIndexes() at startup (src/index.ts)
+  { timestamps: true, autoIndex: false },
 );
+
+// Bump the name when you change the text-index fields/weights
+export const SERVICE_TEXT_INDEX = "service_text_v2";
+
+// Keyword search across title, description and skills
+ServiceSchema.index(
+  { title: "text", description: "text", skillSet: "text" },
+  {
+    name: SERVICE_TEXT_INDEX,
+    weights: { title: 10, skillSet: 6, description: 3 },
+  },
+);
+
+// Filters + default sort
+ServiceSchema.index({ isActive: 1, createdAt: -1 });
+ServiceSchema.index({ isActive: 1, price: 1 });
+ServiceSchema.index({ artisanId: 1 });
 
 const ServiceModel = mongoose.model("Search_Services", ServiceSchema);
 export { ServiceModel };

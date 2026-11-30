@@ -16,6 +16,8 @@ export interface IFixpointsTransaction {
     redemptionReference?: string;
     reviewId?: string;
     orderId?: string;
+    month?: string;
+    rank?: number;
   };
 }
 
@@ -39,6 +41,7 @@ const FixpointsTransactionSchema = new mongoose.Schema<IFixpointsTransaction>(
         "PROFILE_COMPLETION_BONUS",
         "FIRST_BOOKING_BONUS",
         "FIRST_FEEDBACK_BONUS",
+        "LEADERBOARD_BONUS",
       ],
     },
     createdAt: { type: Date, default: Date.now },
@@ -47,6 +50,11 @@ const FixpointsTransactionSchema = new mongoose.Schema<IFixpointsTransaction>(
       referredUserType: { type: String, enum: ["CLIENT", "ARTISAN"] },
       referralCode: { type: String },
       redemptionReference: { type: String },
+      // (these were written before but silently dropped — not in the schema)
+      reviewId: { type: String },
+      orderId: { type: String },
+      month: { type: String }, // leaderboard "YYYY-MM"
+      rank: { type: Number },
     },
   },
   { _id: false, versionKey: false },
@@ -107,7 +115,8 @@ const FixpointsBalanceSchema = new mongoose.Schema<IFixpointsBalance>(
 
 // Add instance methods
 FixpointsBalanceSchema.methods.canRedeem = function (points: number): boolean {
-  return this.points >= points && points >= 1000;
+  // 500-pt blocks, minimum 500 (500 pts = ₦1,000)
+  return points >= 500 && points % 500 === 0 && this.points >= points;
 };
 
 FixpointsBalanceSchema.methods.getConversionValue = function (): {
@@ -136,7 +145,8 @@ export interface IReferralCode {
   userId: string;
   code: string;
   userType: "CLIENT" | "ARTISAN";
-  usageCount: number;
+  usageCount: number; // people who signed up with the code
+  invitesSent?: number; // times the user tapped "Invite friends" and shared
   maxUsage?: number;
   isActive: boolean;
   createdAt: Date;
@@ -162,6 +172,7 @@ const ReferralCodeSchema = new mongoose.Schema<IReferralCode>(
     },
     usageCount: { type: Number, default: 0, min: 0 },
     maxUsage: { type: Number }, // Optional limit
+    invitesSent: { type: Number, default: 0, min: 0 },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true },
@@ -200,6 +211,9 @@ export interface IReferralReward {
   reason?: string;
   createdAt: Date;
   awardedAt?: Date;
+  // PENDING = friend signed up; AWARDED = friend finished their first paid job
+  referredUserType?: "CLIENT" | "ARTISAN";
+  qualifiedOrderId?: string;
 }
 
 // Referral Reward Schema
@@ -217,7 +231,9 @@ const ReferralRewardSchema = new mongoose.Schema<IReferralReward>(
       index: true,
     },
     reason: { type: String },
-    awardedAt: { type: Date },
+    awardedAt: { type: Date, index: true },
+    referredUserType: { type: String, enum: ["CLIENT", "ARTISAN"] },
+    qualifiedOrderId: { type: String },
   },
   { timestamps: true },
 );
@@ -271,3 +287,37 @@ WalletSchema.add({
   hasReceivedVerificationBonus: { type: Boolean, default: false }
 });
 */
+
+// =====================================================================
+// Monthly referral leaderboard payout — one row per month, so the
+// top-3 bonus is paid exactly once even with several replicas.
+// =====================================================================
+export interface ILeaderboardPayout {
+  month: string; // "YYYY-MM"
+  status: "PROCESSING" | "DONE";
+  winners: { userId: string; rank: number; referrals: number; points: number }[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const LeaderboardPayoutSchema = new mongoose.Schema<ILeaderboardPayout>(
+  {
+    month: { type: String, required: true, unique: true },
+    status: { type: String, enum: ["PROCESSING", "DONE"], default: "PROCESSING" },
+    winners: [
+      {
+        _id: false,
+        userId: String,
+        rank: Number,
+        referrals: Number,
+        points: Number,
+      },
+    ],
+  },
+  { timestamps: true },
+);
+
+export const LeaderboardPayoutModel = mongoose.model<ILeaderboardPayout>(
+  "LeaderboardPayout",
+  LeaderboardPayoutSchema,
+);

@@ -1,5 +1,6 @@
 import express, { Request, Response } from "express";
 import { redis, connectRedis } from "@fixserv-colauncha/shared";
+import { userEmailCacheKey } from "../../../infrastructure/utils/refreshUserCache";
 const rootRouter = express.Router();
 
 rootRouter.get("/", (req: Request, res: Response) => {
@@ -16,7 +17,10 @@ rootRouter.get("/health", (req: Request, res: Response) => {
 });
 
 rootRouter.get("/debug-cache/:email", async (req, res) => {
-  const key = `user:email:${req.params.email}`;
+  const key = userEmailCacheKey(
+    req.params.email,
+    req.query.role as string | undefined,
+  );
   if (!redis) {
     res.status(500).json({ error: "Redis not initialized" });
     return;

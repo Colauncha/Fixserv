@@ -26,6 +26,9 @@ export class OrderCreatedEvent extends BaseEvent {
       title: string;
       clientAddress: object;
       createdAt: string;
+      // "QUOTE" = booked from an accepted quote (job request flow).
+      // Omitted for normal service bookings.
+      source?: "QUOTE";
     },
   ) {
     super(payload);

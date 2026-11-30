@@ -6,7 +6,10 @@ import {
   publishActivity,
   ACTIVITY_ACTIONS,
 } from "@fixserv-colauncha/shared";
-import { WalletModel } from "../../infrastructure/persistence/models/walletModel";
+import {
+  WalletModel,
+  walletTx,
+} from "../../infrastructure/persistence/models/walletModel";
 import {
   FixpointsBalanceModel,
   ReferralCodeModel,
@@ -15,15 +18,18 @@ import {
   IReferralCode,
   IReferralReward,
 } from "../../infrastructure/persistence/models/referralModel";
+import {
+  FIXPOINTS,
+  FIXPOINTS_REWARDS,
+  fixpointsWorth,
+} from "../../domain/value-objects/walletRules";
 
-const FIXPOINTS_CONFIG = {
-  SIGNUP_BONUS: 200,
-  VERIFICATION_BONUS: 100,
-  REFERRAL_REWARD: 150,
-  PROFILE_COMPLETION_BONUS: 100,
-  FIRST_BOOKING_BONUS: 100,
-  FIRST_FEEDBACK_BONUS: 50,
-};
+const FIXPOINTS_CONFIG = FIXPOINTS_REWARDS;
+
+// Referral codes look like the design: FX-EMELA482
+// (first 5 letters of the name + 3 digits). Old FSVC/FSVA codes still work.
+const NEW_CODE = /^FX-[A-Z]{2,5}\d{3,4}$/;
+const OLD_CODE = /^FSV[CA][0-9A-Z]{8}$/;
 
 export class ReferralService {
   private static eventBus = RedisEventBus.instance(process.env.REDIS_URL);
@@ -35,11 +41,22 @@ export class ReferralService {
     userId: string,
     userType: "CLIENT" | "ARTISAN",
     referralCode?: string,
+    fullName?: string,
   ): Promise<{
     fixpointsBalance: IFixpointsBalance;
     referralCode: IReferralCode;
     referrerReward?: IReferralReward;
   }> {
+    // Idempotent: the same UserCreated event can arrive twice, and adding a
+    // second role must not create a second balance / bonus.
+    const existingBalance = await FixpointsBalanceModel.findOne({ userId });
+    if (existingBalance) {
+      return {
+        fixpointsBalance: existingBalance,
+        referralCode: await this.ensureReferralCode(userId, userType, fullName),
+      };
+    }
+
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -96,26 +113,15 @@ export class ReferralService {
       }
       */
       // Generate unique referral code
-      let finalCode = this.generateUniqueReferralCode(userId, userType);
-      let attempts = 0;
-      while (attempts < 5) {
-        const exists = await ReferralCodeModel.findOne({
-          code: finalCode,
-        }).session(session);
-        if (!exists) break;
-        finalCode = this.generateUniqueReferralCode(userId, userType);
-        attempts++;
-      }
-      if (attempts === 5)
-        throw new BadRequestError("Failed to generate unique referral code");
-
-      const userReferralCode = new ReferralCodeModel({
-        userId,
-        code: finalCode,
-        userType,
-        usageCount: 0,
-        isActive: true,
-      });
+      const userReferralCode =
+        (await ReferralCodeModel.findOne({ userId }).session(session)) ??
+        new ReferralCodeModel({
+          userId,
+          code: await this.pickFreeCode(fullName, session),
+          userType,
+          usageCount: 0,
+          isActive: true,
+        });
 
       await userReferralCode.save({ session });
 
@@ -176,9 +182,10 @@ export class ReferralService {
       console.log(`Processing verification bonus for artisan ${userId}`);
 
       // Check if user already received verification bonus
+      // (no userType filter: a client who added the artisan role keeps
+      //  userType CLIENT on their balance)
       const fixpointsBalance = await FixpointsBalanceModel.findOne({
         userId,
-        userType: "ARTISAN",
       }).session(session);
 
       if (!fixpointsBalance) {
@@ -248,7 +255,7 @@ export class ReferralService {
 
     // 1. Find the referral code
     const referralCodeDoc = await ReferralCodeModel.findOne({
-      code: referralCode,
+      code: String(referralCode).trim().toUpperCase(),
       isActive: true,
     }).session(session);
 
@@ -272,213 +279,194 @@ export class ReferralService {
       return existingReward;
     }
 
-    // 4. Create referral reward record
+    // 4. Record the referral as PENDING. The referrer's 150 pts are paid when
+    //    this friend finishes their first paid job (FixpointsService.qualifyReferral)
+    //    — paying at signup let anyone farm points with fake accounts.
     const referralReward = new ReferralRewardModel({
       referrerId: referralCodeDoc.userId,
       referredUserId,
-      referralCode,
-      pointsAwarded: FIXPOINTS_CONFIG.REFERRAL_REWARD, // Standard referral reward
+      referredUserType,
+      referralCode: referralCodeDoc.code,
+      pointsAwarded: FIXPOINTS_CONFIG.REFERRAL_REWARD, // paid on qualification
       status: "PENDING",
     });
-
     await referralReward.save({ session });
 
-    // 5. Award points to referrer
-    const referrerBalance = await FixpointsBalanceModel.findOne({
-      userId: referralCodeDoc.userId,
-    }).session(session);
+    // "Signed up" count
+    referralCodeDoc.usageCount += 1;
+    await referralCodeDoc.save({ session });
 
-    if (referrerBalance) {
-      const referralTransaction = {
-        id: uuidv4(),
+    setImmediate(async () => {
+      await this.emitFixpointsNotification({
         userId: referralCodeDoc.userId,
-        type: "CREDIT" as const,
-        points: FIXPOINTS_CONFIG.REFERRAL_REWARD,
-        reason: "REFERRAL_REWARD",
-        createdAt: new Date(),
-        metadata: {
-          referredUserId,
-          referredUserType,
-          referralCode,
-        },
-      };
-
-      referrerBalance.points += FIXPOINTS_CONFIG.REFERRAL_REWARD;
-      referrerBalance.totalEarned += FIXPOINTS_CONFIG.REFERRAL_REWARD;
-      referrerBalance.transactions.push(referralTransaction);
-      referrerBalance.updatedAt = new Date();
-
-      await referrerBalance.save({ session });
-
-      // Mark reward as awarded
-      referralReward.status = "AWARDED";
-      referralReward.awardedAt = new Date();
-      await referralReward.save({ session });
-
-      await publishActivity({
-        action: ACTIVITY_ACTIONS.FIXPOINTS_EARNED,
-        actorId: referralCodeDoc.userId,
-        actorRole: referrerBalance.userType,
-        service: "wallet-service",
-        metadata: {
-          points: FIXPOINTS_CONFIG.REFERRAL_REWARD,
-          reason: "REFERRAL_REWARD",
-        },
+        points: 0,
+        reason: "REFERRAL_SIGNUP",
+        title: "A friend joined Fixserv 🎉",
+        message: `Someone signed up with your code. You'll get ${FIXPOINTS_CONFIG.REFERRAL_REWARD} Fixpoints when they finish their first job.`,
+        totalPoints: 0,
+        metadata: { referredUserId, referredUserType },
       });
-
-      // Increment usage count
-      referralCodeDoc.usageCount += 1;
-      await referralCodeDoc.save({ session });
-
-      // Notify referrer — runs after session commits in handleUserSignup
-      // We store for post-commit emission
-      setImmediate(async () => {
-        await this.emitFixpointsNotification({
-          userId: referralCodeDoc.userId,
-          points: FIXPOINTS_CONFIG.REFERRAL_REWARD,
-          reason: "REFERRAL_REWARD",
-          title: "Referral Bonus Earned! 🎁",
-          message: `Someone signed up using your referral code! You've earned ${FIXPOINTS_CONFIG.REFERRAL_REWARD} Fixpoints.`,
-          totalPoints: referrerBalance.points,
-          metadata: { referredUserId, referredUserType },
-        });
-      });
-
-      console.log(
-        `Referral reward of 150 points awarded to ${referralCodeDoc.userId}`,
-      );
-    }
+    });
 
     return referralReward;
+  }
+
+  // ---------- referral codes ----------
+
+  // FX-EMELA482: first 5 letters of the name (padded with X) + 3 digits
+  private static buildCode(fullName?: string, digits = 3): string {
+    const letters = String(fullName ?? "")
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "")
+      .slice(0, 5)
+      .padEnd(5, "X");
+    const max = 10 ** digits;
+    const number = Math.floor(Math.random() * (max - max / 10)) + max / 10;
+    return `FX-${letters}${number}`;
+  }
+
+  private static async pickFreeCode(
+    fullName?: string,
+    session?: mongoose.mongo.ClientSession,
+  ): Promise<string> {
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const code = this.buildCode(fullName, attempt < 10 ? 3 : 4);
+      const taken = await ReferralCodeModel.exists({ code }).session(session ?? null);
+      if (!taken) return code;
+    }
+    throw new BadRequestError("Failed to generate unique referral code");
+  }
+
+  // Older users may have no code yet
+  static async ensureReferralCode(
+    userId: string,
+    userType: "CLIENT" | "ARTISAN" = "CLIENT",
+    fullName?: string,
+  ): Promise<IReferralCode> {
+    const existing = await ReferralCodeModel.findOne({ userId });
+    if (existing) return existing;
+    try {
+      return await ReferralCodeModel.create({
+        userId,
+        code: await this.pickFreeCode(fullName),
+        userType,
+        usageCount: 0,
+        isActive: true,
+      });
+    } catch (error: any) {
+      // created concurrently
+      const again = await ReferralCodeModel.findOne({ userId });
+      if (again) return again;
+      throw error;
+    }
   }
 
   /**
    * Redeem fixpoints for wallet credit
    */
+  // 500 pts = ₦1,000 (₦2 per point), in 500-pt blocks, into the Fixserv wallet.
+  // points omitted → redeem everything redeemable.
   static async redeemFixpoints(
     userId: string,
-    points: number,
+    points?: number,
   ): Promise<{
+    pointsRedeemed: number;
     nairaAmount: number;
     newPointsBalance: number;
     walletBalance: number;
     transactionReference: string;
   }> {
+    const current = await FixpointsBalanceModel.findOne({ userId }, { points: 1, userType: 1 }).lean();
+    if (!current) throw new BadRequestError("Fixpoints balance not found");
+
+    const step = FIXPOINTS.REDEEM_STEP;
+    const toRedeem = points ?? Math.floor(current.points / step) * step;
+    if (!Number.isInteger(toRedeem) || toRedeem < step || toRedeem % step !== 0) {
+      throw new BadRequestError(
+        toRedeem === 0
+          ? `You need at least ${step} Fixpoints to redeem (${step} pts = ₦${fixpointsWorth(step).toLocaleString()})`
+          : `Redeem in blocks of ${step} Fixpoints (${step}, ${step * 2}, ${step * 3} …)`,
+      );
+    }
+
+    const nairaAmount = fixpointsWorth(toRedeem);
+    const reference = `FXP_${uuidv4()}`;
     const session = await mongoose.startSession();
-    session.startTransaction();
+    let result: { points: number; balance: number } | null = null;
 
     try {
-      console.log(
-        `Processing fixpoints redemption: ${points} points for user ${userId}`,
-      );
-
-      // Validate redemption amount
-      if (points < 1000) {
-        throw new BadRequestError("Minimum redemption is 1000 fixpoints");
-      }
-
-      if (points % 500 !== 0) {
-        throw new BadRequestError("Points must be in multiples of 500");
-      }
-
-      // Get user's fixpoints balance
-      const fixpointsBalance = await FixpointsBalanceModel.findOne({
-        userId,
-      }).session(session);
-
-      if (!fixpointsBalance) {
-        throw new BadRequestError("Fixpoints balance not found");
-      }
-
-      if (!fixpointsBalance.canRedeem(points)) {
-        throw new BadRequestError(
-          "Insufficient fixpoints or below minimum redemption",
+      await session.withTransaction(async () => {
+        // 1) Deduct points only if there are enough (atomic)
+        const balance = await FixpointsBalanceModel.findOneAndUpdate(
+          { userId, points: { $gte: toRedeem } },
+          {
+            $inc: { points: -toRedeem, totalRedeemed: toRedeem },
+            $push: {
+              transactions: {
+                id: uuidv4(),
+                userId,
+                type: "DEBIT",
+                points: toRedeem,
+                reason: "REDEMPTION",
+                createdAt: new Date(),
+                metadata: { redemptionReference: reference },
+              },
+            },
+          },
+          { new: true, session },
         );
-      }
+        if (!balance) {
+          throw new BadRequestError(
+            `Not enough Fixpoints. You have ${current.points.toLocaleString()} pts`,
+          );
+        }
 
-      // Calculate naira conversion
-      const nairaAmount = this.convertFixpointsToNaira(points);
-      const reference = `FXP_${userId}_${Date.now()}_${Math.random()
-        .toString(36)
-        .substr(2, 9)}`;
-
-      // 1. Deduct fixpoints
-      const redemptionTransaction = {
-        id: uuidv4(),
-        userId,
-        type: "DEBIT" as const,
-        points,
-        reason: "REDEMPTION",
-        createdAt: new Date(),
-        metadata: {
-          redemptionReference: reference,
-        },
-      };
-
-      fixpointsBalance.points -= points;
-      fixpointsBalance.totalRedeemed += points;
-      fixpointsBalance.transactions.push(redemptionTransaction);
-      fixpointsBalance.updatedAt = new Date();
-
-      await fixpointsBalance.save({ session });
-
-      // 2. Credit wallet
-      let wallet = await WalletModel.findOne({ userId }).session(session);
-
-      if (!wallet) {
-        // Create wallet if it doesn't exist
-        wallet = new WalletModel({
-          userId,
-          role: fixpointsBalance.userType,
-          balance: 0,
-          lockedBalance: 0,
-          status: "ACTIVE",
-          transactions: [],
-        });
-      }
-
-      // Add naira to wallet
-      wallet.balance += nairaAmount;
-      wallet.transactions.push({
-        id: uuidv4(),
-        type: "CREDIT",
-        purpose: "BONUS", // Using existing enum value
-        amount: nairaAmount,
-        reference,
-        description: `Fixpoints redemption: ${points} points converted to ₦${nairaAmount}`,
-        createdAt: new Date(),
-        status: "SUCCESS",
+        // 2) Credit the Fixserv wallet
+        const wallet = await WalletModel.findOneAndUpdate(
+          { userId },
+          {
+            $inc: { balance: nairaAmount },
+            $push: {
+              transactions: walletTx({
+                type: "CREDIT",
+                purpose: "FIXPOINTS_REDEMPTION",
+                account: "WALLET",
+                amount: nairaAmount,
+                reference,
+                description: `${toRedeem.toLocaleString()} Fixpoints redeemed`,
+              }),
+            },
+            $set: { updatedAt: new Date() },
+            $setOnInsert: {
+              role: current.userType,
+              lockedBalance: 0,
+              earningsBalance: 0,
+              status: "ACTIVE",
+            },
+          },
+          { new: true, upsert: true, session },
+        );
+        result = { points: balance.points, balance: wallet!.balance };
       });
-
-      await wallet.save({ session });
-
-      await session.commitTransaction();
-
-      console.log(
-        `Successfully redeemed ${points} fixpoints for ₦${nairaAmount}`,
-      );
-
-      await publishActivity({
-        action: ACTIVITY_ACTIONS.FIXPOINTS_REDEEMED,
-        actorId: userId,
-        actorRole: fixpointsBalance.userType,
-        service: "wallet-service",
-        metadata: { points, nairaAmount, reference },
-      });
-
-      return {
-        nairaAmount,
-        newPointsBalance: fixpointsBalance.points,
-        walletBalance: wallet.balance,
-        transactionReference: reference,
-      };
-    } catch (error) {
-      await session.abortTransaction();
-      console.error("Error in redeemFixpoints:", error);
-      throw error;
     } finally {
-      session.endSession();
+      await session.endSession();
     }
+
+    await publishActivity({
+      action: ACTIVITY_ACTIONS.FIXPOINTS_REDEEMED,
+      actorId: userId,
+      actorRole: current.userType,
+      service: "wallet-service",
+      metadata: { points: toRedeem, nairaAmount, reference },
+    }).catch(() => undefined);
+
+    return {
+      pointsRedeemed: toRedeem,
+      nairaAmount,
+      newPointsBalance: result!.points,
+      walletBalance: result!.balance,
+      transactionReference: reference,
+    };
   }
 
   /**
@@ -492,15 +480,19 @@ export class ReferralService {
         throw new BadRequestError("Fixpoints balance not found");
       }
 
-      const conversionValues = balance.getConversionValue();
+      const step = FIXPOINTS.REDEEM_STEP;
+      const redeemablePoints = Math.floor(balance.points / step) * step;
 
       return {
         userId: balance.userId,
         userType: balance.userType,
         points: balance.points,
+        worth: fixpointsWorth(balance.points),
+        redeemablePoints,
+        redeemableNaira: fixpointsWorth(redeemablePoints),
         totalEarned: balance.totalEarned,
         totalRedeemed: balance.totalRedeemed,
-        canRedeem: balance.canRedeem(1000),
+        canRedeem: redeemablePoints >= step,
         conversionOptions: {
           option500: {
             points: 500,
@@ -529,7 +521,7 @@ export class ReferralService {
   static async getReferralInfo(userId: string) {
     try {
       const [referralCode, referralRewards, referredUsers] = await Promise.all([
-        ReferralCodeModel.findOne({ userId, isActive: true }),
+        this.ensureReferralCode(userId),
         ReferralRewardModel.find({ referrerId: userId }).sort({
           createdAt: -1,
         }),
@@ -589,32 +581,12 @@ export class ReferralService {
     }
   }
 
-  // Helper methods
-  private static generateUniqueReferralCode(
-    userId: string,
-    userType: "CLIENT" | "ARTISAN",
-  ): string {
-    const userIdLast4 = userId.slice(-4);
-    const random4 = Math.random().toString(36).substring(2, 6).toUpperCase();
-    const typePrefix = userType === "CLIENT" ? "C" : "A";
-    return `FSV${typePrefix}${userIdLast4}${random4}`;
-  }
-
-  private static convertFixpointsToNaira(points: number): number {
-    if (points >= 1000 && points % 1000 === 0) {
-      return Math.floor(points / 1000) * 2000; // 1000 points = 2000 naira
-    } else if (points >= 500 && points % 500 === 0) {
-      return Math.floor(points / 500) * 1000; // 500 points = 1000 naira
-    }
-    throw new BadRequestError("Invalid point conversion amount");
-  }
-
   /**
-   * Validate referral code format
+   * Validate referral code format (FX-EMELA482, or old FSVC/FSVA codes)
    */
   static validateReferralCode(code: string): boolean {
-    const pattern = /^FSV[CA][0-9A-Z]{8}$/;
-    return pattern.test(code);
+    const upper = String(code ?? "").trim().toUpperCase();
+    return NEW_CODE.test(upper) || OLD_CODE.test(upper);
   }
 
   /**
@@ -792,7 +764,6 @@ export class ReferralService {
     try {
       const fixpointsBalance = await FixpointsBalanceModel.findOne({
         userId: clientId,
-        userType: "CLIENT",
       }).session(session);
 
       if (!fixpointsBalance)
@@ -858,7 +829,6 @@ export class ReferralService {
     try {
       const fixpointsBalance = await FixpointsBalanceModel.findOne({
         userId: clientId,
-        userType: "CLIENT",
       }).session(session);
 
       if (!fixpointsBalance)
@@ -925,7 +895,6 @@ export class ReferralService {
     try {
       const fixpointsBalance = await FixpointsBalanceModel.findOne({
         userId: clientId,
-        userType: "CLIENT",
       }).session(session);
 
       if (!fixpointsBalance)

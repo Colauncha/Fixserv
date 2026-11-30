@@ -21,7 +21,7 @@ export class ReferralQrService {
       );
     }
 
-    const referralLink = `${process.env.FIXSERV_FRONTEND}/auth/register?ref=${referralData.code}`;
+    const referralLink = `${process.env.FIXSERV_FRONTEND}/sign-up?ref=${referralData.code}`;
 
     const qrCodeDataUrl = await QRCode.toDataURL(referralLink, {
       width: 300,
@@ -51,7 +51,7 @@ export class ReferralQrService {
       throw new BadRequestError("No referral code found.");
     }
 
-    const referralLink = `${process.env.FIXSERV_FRONTEND}/auth/register?ref=${referralData.code}`;
+    const referralLink = `${process.env.FIXSERV_FRONTEND}/sign-up?ref=${referralData.code}`;
 
     const qrCodeSvg = await QRCode.toString(referralLink, {
       type: "svg",

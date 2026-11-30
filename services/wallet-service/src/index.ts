@@ -11,6 +11,7 @@ import {
 } from "@fixserv-colauncha/shared";
 import { PlatformWalletModel } from "./infrastructure/persistence/models/platformWalletModel";
 import { WalletEventsHandler } from "./events/handlers/walletEventsHandler";
+import { runWalletMigrations, startWalletJobs } from "./infrastructure/jobs/walletJobs";
 
 if (!process.env.JWT_KEY) throw new Error("JWT_KEY must be defined");
 if (!process.env.MONGO_URI) throw new Error("MONGO_URI must be defined");
@@ -23,6 +24,14 @@ const start = async (): Promise<void> => {
   await connectRedis();
 
   await ensurePlatformWalletExists();
+
+  // Earnings split + SafePay artisan backfill (idempotent; non-fatal)
+  await runWalletMigrations().catch((err) =>
+    console.error("⚠️ Wallet migrations failed (will retry next start):", err.message),
+  );
+
+  // Friday auto-withdraw + monthly leaderboard bonus
+  startWalletJobs();
 
   // Start HTTP server immediately — don't wait for event bus
   const server = app.listen(4005, () => {
