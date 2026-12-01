@@ -9,7 +9,21 @@ export enum CertificateType {
   PDF = "PDF",
 }
 
+// What the uploaded document proves (see value-objects/verification.ts):
+//   SKILL            — trade/skill certificate (old rows have no kind = SKILL)
+//   GOVERNMENT_ID    — NIN slip, voter's card, licence, passport (identity)
+//   WORKSHOP_PHOTO   — shop front / inside photo, taken at the workshop pin
+//   PROOF_OF_ADDRESS — rent receipt, utility bill, market card, CAC
+export enum DocumentKind {
+  SKILL = "SKILL",
+  GOVERNMENT_ID = "GOVERNMENT_ID",
+  WORKSHOP_PHOTO = "WORKSHOP_PHOTO",
+  PROOF_OF_ADDRESS = "PROOF_OF_ADDRESS",
+}
+
 export interface ICertificate {
+  kind?: DocumentKind;
+  meta?: Record<string, any>; // per-kind details (idType, slot, takenAt, docType …)
   id: string;
   name: string;
   fileUrl: string;
@@ -31,8 +45,12 @@ export class Certificate {
   private _reviewedAt?: Date;
   private _reviewedBy?: string;
   private _rejectionReason?: string;
+  private readonly _kind: DocumentKind;
+  private readonly _meta?: Record<string, any>;
 
   constructor(data: ICertificate) {
+    this._kind = data.kind ?? DocumentKind.SKILL;
+    this._meta = data.meta;
     this._id = data.id;
     this._name = data.name;
     this._fileUrl = data.fileUrl;
@@ -80,6 +98,14 @@ export class Certificate {
     return this._rejectionReason;
   }
 
+  get kind(): DocumentKind {
+    return this._kind;
+  }
+
+  get meta(): Record<string, any> | undefined {
+    return this._meta;
+  }
+
   get isPending(): boolean {
     return this._status === CertificateStatus.PENDING;
   }
@@ -94,6 +120,8 @@ export class Certificate {
 
   approve(adminId: string): Certificate {
     return new Certificate({
+      kind: this._kind,
+      meta: this._meta,
       id: this._id,
       name: this._name,
       fileUrl: this._fileUrl,
@@ -107,6 +135,8 @@ export class Certificate {
 
   reject(adminId: string, reason: string): Certificate {
     return new Certificate({
+      kind: this._kind,
+      meta: this._meta,
       id: this._id,
       name: this._name,
       fileUrl: this._fileUrl,
@@ -121,6 +151,8 @@ export class Certificate {
 
   toJSON(): ICertificate {
     return {
+      kind: this._kind,
+      meta: this._meta,
       id: this._id,
       name: this._name,
       fileUrl: this._fileUrl,
@@ -135,6 +167,8 @@ export class Certificate {
 
   static fromJSON(data: any): Certificate {
     return new Certificate({
+      kind: data.kind ?? DocumentKind.SKILL,
+      meta: data.meta ?? undefined,
       id: data.id,
       name: data.name,
       fileUrl: data.fileUrl,

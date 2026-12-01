@@ -120,22 +120,33 @@ export async function getServiceById(serviceId: string) {
   );
 }
 
+// One person can have a CLIENT and an ARTISAN profile with the same id,
+// so always say which profile we want: GET /user/:id?role=CLIENT|ARTISAN
 export async function getClientById(clientId: string) {
   return makeServiceCall(
     {
       method: "get",
-      url: `${process.env.USER_MANAGEMENT_URL}/user/${clientId}`,
+      url: `${process.env.USER_MANAGEMENT_URL}/user/${clientId}?role=CLIENT`,
     },
     "Client",
     clientId,
   );
 }
 
-export async function getUserById(userId: string) {
+/**
+ * @param role optional — "CLIENT" or "ARTISAN". Omitted → whichever profile
+ *             user-management finds first (fine for shared fields like name/email).
+ */
+export async function getUserById(
+  userId: string,
+  role?: "CLIENT" | "ARTISAN",
+) {
   return makeServiceCall(
     {
       method: "get",
-      url: `${process.env.USER_MANAGEMENT_URL}/user/${userId}`,
+      url: `${process.env.USER_MANAGEMENT_URL}/user/${userId}${
+        role ? `?role=${role}` : ""
+      }`,
     },
     "User",
     userId,
@@ -252,4 +263,40 @@ export async function checkServicesHealth(): Promise<any> {
         : { status: "error", message: "Health check failed" },
     ),
   };
+}
+
+export interface NearbyArtisan {
+  artisanId: string;
+  fullName: string;
+  businessName?: string;
+  location?: string;
+  rating?: number;
+  distanceKm: number;
+}
+
+/**
+ * Artisans within radiusKm of a point, nearest first (user-management does
+ * the geo query on its 2dsphere index). Pass artisanIds to restrict the
+ * search to those artisans (e.g. the ones whose services match).
+ */
+export async function findNearbyArtisans(params: {
+  latitude: number;
+  longitude: number;
+  radiusKm: number;
+  artisanIds?: string[];
+  excludeIds?: string[];
+  limit?: number;
+}): Promise<NearbyArtisan[]> {
+  const result: any = await safeAxiosCall({
+    method: "post",
+    url: `${process.env.USER_MANAGEMENT_URL}/internal/artisans/nearby`,
+    data: params,
+  });
+
+  if (!result.success) {
+    throw new BadRequestError(
+      mapErrorToUserMessage(result.error, "Artisan location service"),
+    );
+  }
+  return result.data?.artisans ?? [];
 }

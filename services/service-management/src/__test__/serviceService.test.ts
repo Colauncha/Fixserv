@@ -14,7 +14,10 @@ const mockFindById = jest.fn();
 
 describe("serviceService", () => {
   const artisanRepository = { findById: mockFindById } as any;
-  const serviceRepository = { save: mockSave } as any;
+  const serviceRepository = {
+    save: mockSave,
+    findByArtisanAndTitle: jest.fn().mockResolvedValue(null), // no duplicate
+  } as any;
   const offeredRepository = { create: mockCreate } as any;
   const serviceService = new ServiceService(
     serviceRepository,

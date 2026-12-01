@@ -1,10 +1,20 @@
 import { UserAggregate } from "../aggregates/userAggregate";
 
+export type UserRole = "CLIENT" | "ARTISAN" | "ADMIN";
+
 export interface IUserRepository {
   // save(user: UserAggregate): Promise<void>;
   save(user: UserAggregate): Promise<UserAggregate>;
-  findById(id: string): Promise<UserAggregate | null>;
-  findByEmail(email: string): Promise<UserAggregate | null>;
+  /** role omitted → first profile found (CLIENT, then ARTISAN, then ADMIN) */
+  findById(id: string, role?: UserRole): Promise<UserAggregate | null>;
+  /** preferredRole omitted → the role the person used last */
+  findByEmail(
+    email: string,
+    preferredRole?: UserRole,
+  ): Promise<UserAggregate | null>;
+  /** All roles a person has, e.g. ["CLIENT", "ARTISAN"] */
+  getRoles(userId: string): Promise<UserRole[]>;
+  setLastActiveRole(userId: string, role: UserRole): Promise<void>;
   find(
     role?: string,
     page?: number,

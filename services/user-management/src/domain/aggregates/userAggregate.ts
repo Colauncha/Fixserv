@@ -11,7 +11,7 @@ import { ServicePreferences } from "../value-objects/servicePreferences";
 import { SkillSet } from "../value-objects/skillSet";
 import { Categories } from "../value-objects/categories";
 import { Certificates } from "../value-objects/certificates";
-import { Certificate } from "../value-objects/certificate";
+import { Certificate, DocumentKind } from "../value-objects/certificate";
 
 export class UserAggregate {
   // public isEmailVerified: boolean = false;
@@ -19,6 +19,20 @@ export class UserAggregate {
   //public emailVerifiedAt?: Date;
   //public emailVerificationToken?: string;
   private constructor(public readonly _user: User) {}
+
+  // Workshop verification record (stored on the artisan document, written
+  // only by WorkshopService — never by save(), so a stale cached aggregate
+  // can't overwrite it). Carried here for reads and the user cache.
+  private _workshop: any = null;
+
+  get workshop(): any {
+    return this._workshop;
+  }
+
+  withWorkshop(workshop: any): UserAggregate {
+    this._workshop = workshop ?? null;
+    return this;
+  }
 
   static createClient(
     id: string,
@@ -285,7 +299,13 @@ export class UserAggregate {
     if (this._user.role !== "ARTISAN") {
       throw new BadRequestError("Only artisans have verification status");
     }
-    return this.getApprovedCertificateCount() > 0;
+    // Approved skill certificate or approved government ID.
+    // (Workshop photos / proof of address don't make you "verified".)
+    return this.getCertificates().some(
+      (c) =>
+        c.isApproved &&
+        (c.kind === DocumentKind.SKILL || c.kind === DocumentKind.GOVERNMENT_ID),
+    );
   }
 
   get isSuspended(): boolean {
@@ -560,7 +580,7 @@ export class UserAggregate {
           emailVerifiedAt,
           lastActiveAt,
           hasCompletedProfile,
-        );
+        ).withWorkshop(json.workshop);
 
       case "ADMIN":
         return UserAggregate.createAdmin(
@@ -626,8 +646,11 @@ export class UserAggregate {
         // businessHours: this.businessHours,
         businessHours: this.businessHours.toJSON(),
         categories: this.getCategoryNames(),
+        // Full list (the user cache is built from this). Public responses
+        // strip ID / workshop documents — see value-objects/verification.ts
         certificates: this.getCertificates().map((cert) => cert.toJSON()),
         isVerifiedArtisan: this.isVerifiedArtisan,
+        workshop: this._workshop,
       }),
       ...(this.isAdmin() && {
         permissions: this.permissions,

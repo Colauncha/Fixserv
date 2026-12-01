@@ -13,6 +13,13 @@ const userIdentitySchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  roles: {
+    type: [String],
+    default: [],
+  },
+  lastActiveRole: {
+    type: String,
+  },
 });
 
 userIdentitySchema.index({ email: 1, role: 1 });

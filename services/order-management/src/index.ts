@@ -11,6 +11,8 @@ import {
 } from "@fixserv-colauncha/shared";
 import { OrderEventsHandler } from "./events/handlers/orderEventHandler";
 import { ServiceEventsHandler } from "./events/handlers/serviceEventHandler";
+import { jobRequestService } from "./interfaces/http/routes/jobRequestRoute";
+import { orderService } from "./interfaces/http/routes/orderRoute";
 
 if (!process.env.JWT_KEY) throw new Error("JWT_KEY must be defined");
 if (!process.env.MONGO_URI) throw new Error("MONGO_URI must be defined");
@@ -48,6 +50,20 @@ const start = async (): Promise<void> => {
   };
 
   initEventBus(); // fire and forget — server already running
+
+  // Job requests: expire 12h requests / 4h quotes and recover crashed
+  // bookings. Every 5 minutes; safe with several replicas (version-checked).
+  // (Lists also hide expired items immediately, so this is just cleanup.)
+  const maintenanceTimer = setInterval(() => {
+    jobRequestService
+      .runMaintenance()
+      .catch((err) => console.error("Job request maintenance failed:", err.message));
+    // SafePay: release money 24h after "work completed" if the client is silent
+    orderService
+      .autoReleaseCompletedWork()
+      .catch((err) => console.error("SafePay auto-release failed:", err.message));
+  }, 5 * 60 * 1000);
+  maintenanceTimer.unref();
 
   const shutdown = async (signal: string) => {
     console.log(`📴 ${signal} received, shutting down...`);

@@ -47,11 +47,9 @@ export class WalletEventsHandler {
     const walletEventSubscription = await this.eventBus.subscribe(
       "wallet_events",
       async (evt: any) => {
-        switch (evt.eventName) {
-          case "WalletTopUpEvent":
-            await this.handleWalletTopUp(evt);
-            break;
-        }
+        // Top-ups are credited in WalletService.verifyTopup (Paystack webhook).
+        // Do NOT credit again from wallet_events — that would pay twice.
+        void evt;
       },
     );
     this.subscriptions.push(walletEventSubscription);
@@ -139,39 +137,45 @@ export class WalletEventsHandler {
         }`,
       );
 
-      // Process referral signup (creates fixpoints balance and handles referrals)
-      const result = await ReferralService.handleUserSignup(
-        userId,
-        role as "CLIENT" | "ARTISAN",
-        referralCode,
+      // 1) Wallet first (one per user, shared by both roles) — idempotent
+      const walletRole = role === "ARTISAN" ? "ARTISAN" : "CLIENT";
+      const created = await WalletModel.updateOne(
+        { userId },
+        {
+          $setOnInsert: {
+            userId,
+            role: walletRole,
+            balance: 0,
+            lockedBalance: 0,
+            earningsBalance: 0,
+            pendingWithdrawal: 0,
+            status: "ACTIVE",
+            transactions: [],
+            createdAt: new Date(),
+          },
+        },
+        { upsert: true },
+      );
+      console.log(
+        created.upsertedCount
+          ? `Wallet created for ${role} user ${userId} (${fullName})`
+          : `Wallet already exists for user ${userId}`,
       );
 
+      // 2) Fixpoints + referral code (idempotent; signup bonus only once)
+      const result = await ReferralService.handleUserSignup(
+        userId,
+        walletRole,
+        referralCode,
+        fullName,
+      );
       console.log(`✅ Referral system setup complete for user ${userId}:`, {
         points: result.fixpointsBalance.points,
         referralCode: result.referralCode.code,
-        referrerReward: result.referrerReward?.pointsAwarded || 0,
+        referredBy: result.referrerReward ? referralCode : null,
       });
 
-      const existingWallet = await WalletModel.findOne({ userId });
-      // if (!existing) return;
-      if (existingWallet) {
-        console.log(`Wallet already exists for user ${userId}`);
-        await this.publishAck(event.id, "processed", "Wallet already exists");
-        return;
-      }
-      await WalletModel.create({
-        userId,
-        role,
-        balance: 0,
-        transactions: [],
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      console.log(`Wallet created for ${role} user ${userId} (${fullName})`);
-      await this.eventBus.publish(
-        "event_acks",
-        new EventAck(event.id, "processed", "wallet created successfully"),
-      );
+      await this.publishAck(event.id, "processed", "wallet created successfully");
     } catch (error: any) {
       //await this.eventBus.publish(
       //  "event_acks",

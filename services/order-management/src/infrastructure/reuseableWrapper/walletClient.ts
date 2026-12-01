@@ -61,6 +61,15 @@ import axios from "axios";
 import { BadRequestError } from "@fixserv-colauncha/shared";
 import { safeAxiosCall } from "../clients/axiosClient";
 import { makeServiceCall } from "./getUserProfile";
+import { internalHeaders } from "../clients/internalKey";
+
+// What the artisan sees in "In SafePay", e.g. "Samsung A54 charging port"
+export function orderTitle(order: any): string {
+  const parts = [order?.deviceBrand, order?.deviceModel, order?.serviceRequired]
+    .map((p) => (p === undefined || p === null ? "" : String(p).trim()))
+    .filter(Boolean);
+  return parts.join(" ") || "Service";
+}
 
 const walletServiceBaseURL = process.env.WALLET_SERVICE_URL;
 
@@ -73,6 +82,11 @@ const walletAxios = axios.create({
     "X-Internal-Service": "true",
     "X-Service-Name": "wallet-client",
   },
+});
+// Escrow endpoints in wallet-service require the internal key
+walletAxios.interceptors.request.use((config) => {
+  Object.assign(config.headers, internalHeaders());
+  return config;
 });
 
 // Add request interceptor for logging
@@ -161,7 +175,9 @@ export class WalletClient {
   static async lockFundsForOrder(
     clientId: string,
     orderId: string,
-    amount: number
+    amount: number,
+    // who the money is for + a label, so the artisan sees it "In SafePay"
+    details: { artisanId?: string; title?: string } = {}
   ) {
     try {
       console.log(
@@ -171,10 +187,13 @@ export class WalletClient {
       const result = await safeAxiosCall({
         method: "post",
         url: `${process.env.WALLET_SERVICE_URL}/lock-funds`,
+        headers: internalHeaders(),
         data: {
           userId: clientId,
           orderId,
           amount,
+          artisanId: details.artisanId,
+          title: details.title,
         },
       });
 

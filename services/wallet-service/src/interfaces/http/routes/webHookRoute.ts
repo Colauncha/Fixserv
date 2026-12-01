@@ -611,7 +611,7 @@ class PaystackWebhookProcessor {
 
       // Handle successful withdrawal/payout
       // await WithdrawalService.markTransferComplete(reference);
-      await WalletService.handleWithdrawalSuccess(reference);
+      await WalletService.handleWithdrawalSuccess(reference, data.transfer_code);
     } catch (error: any) {
       console.error(`Error processing transfer success [${requestId}]:`, error);
     }
@@ -636,6 +636,7 @@ class PaystackWebhookProcessor {
       await WalletService.handleWithdrawalFailure(
         reference,
         failure_reason || "Transfer failed",
+        { transferCode: data.transfer_code },
       );
     } catch (error: any) {
       console.error(`Error processing transfer failure [${requestId}]:`, error);
@@ -657,10 +658,11 @@ class PaystackWebhookProcessor {
       // Handle transfer reversal - credit back to wallet
       // await WithdrawalService.handleTransferReversal(reference);
 
-      //Treat reversal same as failure - refund the user
+      // Reversal: refund the user (works even if it was already marked successful)
       await WalletService.handleWithdrawalFailure(
         reference,
-        "Transfer reversed by Paystack",
+        "Transfer reversed by the bank",
+        { reversed: true, transferCode: data.transfer_code },
       );
     } catch (error: any) {
       console.error(

@@ -5,6 +5,14 @@ import { v4 as uuidv4 } from "uuid";
 // Certificate sub-schema
 const certificateSchema = new Schema(
   {
+    // SKILL | GOVERNMENT_ID | WORKSHOP_PHOTO | PROOF_OF_ADDRESS (old rows = SKILL)
+    kind: {
+      type: String,
+      enum: ["SKILL", "GOVERNMENT_ID", "WORKSHOP_PHOTO", "PROOF_OF_ADDRESS"],
+      default: "SKILL",
+    },
+    // idType | slot, takenAt, latitude, longitude, distanceM | docType, issuedAt
+    meta: { type: Schema.Types.Mixed, default: undefined },
     id: {
       type: String,
       required: true,
@@ -49,6 +57,37 @@ const certificateSchema = new Schema(
   { _id: false },
 );
 
+// "Verify your workshop" — where the artisan repairs things.
+// Exact address is private (owner, admin, and clients after booking);
+// everyone else sees only "street, LGA" (e.g. "Computer Village, Ikeja").
+const workshopSchema = new Schema(
+  {
+    shopName: String,
+    state: String,
+    lga: String,
+    street: String, // market, plaza or street
+    shopNumber: String,
+    blockFloor: String,
+    landmark: String,
+    location: {
+      // the pin, GeoJSON [lng, lat] (separate from the live geoLocation)
+      type: { type: String, enum: ["Point"] },
+      coordinates: { type: [Number] },
+    },
+    // DRAFT → IN_REVIEW → VERIFIED, or CHANGES_NEEDED when a document is rejected
+    status: {
+      type: String,
+      enum: ["DRAFT", "IN_REVIEW", "CHANGES_NEEDED", "VERIFIED"],
+      default: "DRAFT",
+    },
+    submittedAt: Date,
+    verifiedAt: Date,
+    locationCheckedAt: Date, // when the shop-front photo was taken at the pin
+    updatedAt: Date,
+  },
+  { _id: false },
+);
+
 const artisanSchema = new mongoose.Schema<IArtisan>(
   {
     _id: {
@@ -75,6 +114,19 @@ const artisanSchema = new mongoose.Schema<IArtisan>(
     },
     businessName: String,
     location: String,
+    // GPS position of the artisan/workshop (GeoJSON). Used to send job
+    // requests to artisans within a radius. Set via PATCH /api/artisan-location.
+    // default undefined: an empty {} would break the 2dsphere index.
+    geoLocation: {
+      type: new Schema(
+        {
+          type: { type: String, enum: ["Point"], required: true },
+          coordinates: { type: [Number], required: true }, // [lng, lat]
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     rating: {
       type: Number,
       min: 1,
@@ -102,7 +154,9 @@ const artisanSchema = new mongoose.Schema<IArtisan>(
       default: [],
       validate: {
         validator: function (certs: any[]) {
-          return certs.length <= 10; // Limit to 10 certificates per artisan
+          // 10 skill certificates + ID / workshop documents
+          const skills = certs.filter((c) => (c.kind ?? "SKILL") === "SKILL").length;
+          return skills <= 10 && certs.length <= 20;
         },
         message: "An artisan can have a maximum of 10 certificates",
       },
@@ -111,6 +165,7 @@ const artisanSchema = new mongoose.Schema<IArtisan>(
       type: String,
       default: null,
     },
+    workshop: { type: workshopSchema, default: undefined },
     phoneNumber: {
       type: String,
       required: true,
@@ -181,7 +236,12 @@ const artisanSchema = new mongoose.Schema<IArtisan>(
 artisanSchema.index({ role: 1, "categories.name": 1 });
 artisanSchema.index({ role: 1, "categories.name": 1, location: 1 });
 
+// "Artisans within X km" queries ($geoNear). Docs without geoLocation are
+// simply skipped by this index.
+artisanSchema.index({ geoLocation: "2dsphere" });
+
 artisanSchema.index({ "certificates.status": 1 });
+artisanSchema.index({ "workshop.status": 1 });
 artisanSchema.index({
   "certificates.status": 1,
   "certificates.uploadedAt": -1,

@@ -58,6 +58,11 @@ const OrderSchema = new mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+    // The repository writes "completedAt"; the old misspelled field below
+    // meant it was silently dropped. Keep both so old data still loads.
+    completedAt: {
+      type: Date,
+    },
     completeddAt: {
       type: Date,
     },

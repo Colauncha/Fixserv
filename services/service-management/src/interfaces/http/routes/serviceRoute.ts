@@ -7,6 +7,12 @@ import { AuthMiddleware } from "@fixserv-colauncha/shared";
 import { requireRole } from "@fixserv-colauncha/shared";
 import { ServiceController } from "../../controller/serviceController";
 import { OfferedServiceRepositoryImpl } from "../../../infrastructure/offeredServiceRepoImpl";
+import { ArtisanRatesRepositoryImpl } from "../../../infrastructure/artisanRatesRepositoryImpl";
+import { BaseServiceRepositoryImpl } from "../../../infrastructure/baseServiceRepoImpl";
+import { PriceInsightsService } from "../../../application/services/priceInsightsService";
+import { ArtisanRatesService } from "../../../application/services/artisanRatesService";
+import { ServiceCatalogService } from "../../../application/services/serviceCatalogService";
+import { RatesAndCatalogController } from "../../controller/ratesAndCatalogController";
 
 const router = express.Router();
 
@@ -20,7 +26,14 @@ const serviceService = new ServiceService(
   artisanRepository,
   offeredRepository,
 );
-const serviceController = new ServiceController(serviceService);
+const ratesRepository = new ArtisanRatesRepositoryImpl();
+const insights = new PriceInsightsService(ratesRepository);
+const serviceController = new ServiceController(serviceService, insights);
+const ratesController = new RatesAndCatalogController(
+  new ArtisanRatesService(ratesRepository, insights),
+  new ServiceCatalogService(new BaseServiceRepositoryImpl(), serviceRepository, insights),
+  insights,
+);
 
 router.post(
   "/createService",
@@ -37,6 +50,33 @@ router.post(
 );
 
 router.get("/services", serviceController.getServices.bind(serviceController));
+
+// ---- "Services and rates" / "Add a service" (mobile) ----
+// Registered before "/:serviceId" so these paths aren't read as an id.
+router.get(
+  "/rates/me",
+  authenticate.protect,
+  requireRole("ARTISAN"),
+  ratesController.getMyRates.bind(ratesController),
+);
+router.put(
+  "/rates/me",
+  authenticate.protect,
+  requireRole("ARTISAN"),
+  ratesController.updateMyRates.bind(ratesController),
+);
+router.get("/rates/:artisanId", ratesController.getArtisanRates.bind(ratesController));
+router.get(
+  "/catalog",
+  authenticate.protect,
+  requireRole("ARTISAN"),
+  ratesController.popular.bind(ratesController),
+);
+router.get("/insights/price", ratesController.priceInsight.bind(ratesController));
+router.get(
+  "/insights/call-out-fee",
+  ratesController.callOutFeeInsight.bind(ratesController),
+);
 
 router.get("/stream", serviceController.streamServices.bind(serviceController));
 

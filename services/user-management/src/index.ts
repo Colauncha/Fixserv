@@ -12,6 +12,7 @@ import { ServiceEventsHandler } from "./events/handlers/serviceEventHandler";
 import { ReviewEventsHandler } from "./events/handlers/reviewEventHandler";
 
 import { connectRedis } from "@fixserv-colauncha/shared";
+import { backfillIdentityRoles } from "./infrastructure/persistence/migrations/backfillIdentityRoles";
 
 if (!process.env.JWT_KEY) {
   throw new Error("JWT SECRET must be defined");
@@ -26,6 +27,9 @@ const start = async (): Promise<void> => {
 
   await connectDB();
   await connectRedis();
+
+  // Multi-role: give old identity records a `roles` array (no-op after first run)
+  await backfillIdentityRoles();
 
   // Start HTTP server immediately — don't wait for event bus
   const server = app.listen(4000, () => {

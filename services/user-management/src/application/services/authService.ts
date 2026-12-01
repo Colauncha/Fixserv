@@ -1,7 +1,16 @@
 import { OAuth2Client } from "google-auth-library";
 import { v4 as uuidv4 } from "uuid";
 import { IAuthService } from "../../interfaces/IUserService";
-import { IUserRepository } from "../../domain/repositories/userRepository";
+import {
+  IUserRepository,
+  UserRole,
+} from "../../domain/repositories/userRepository";
+import {
+  userCacheKey,
+  userEmailCacheKey,
+  invalidateUserCache,
+  invalidateEmailCache,
+} from "../../infrastructure/utils/refreshUserCache";
 import { TokenService } from "../../infrastructure/services/tokenService";
 import { UserAggregate } from "../../domain/aggregates/userAggregate";
 
@@ -23,6 +32,13 @@ import { Email } from "../../domain/value-objects/email";
 import { DeliveryAddress } from "../../domain/value-objects/deliveryAddress";
 import { ServicePreferences } from "../../domain/value-objects//servicePreferences";
 import { Categories } from "../../domain/value-objects/categories";
+import {
+  categoriesFromTrades,
+  findTrade,
+  resolveTradeSelection,
+  toCategoryInput,
+  TRADES,
+} from "../../domain/value-objects/trades";
 import { Category } from "../../domain/value-objects/category";
 import { BusinessHours } from "../../domain/value-objects/businessHours";
 import { Certificates } from "../../domain/value-objects/certificates";
@@ -44,10 +60,15 @@ export class AuthService implements IAuthService {
     private emailService: IEmailService,
   ) {}
 
+  /**
+   * @param role optional — which profile to log into (CLIENT / ARTISAN).
+   *             Omitted → the role the person used last.
+   */
   async login(
     email: string,
     password: string,
-  ): Promise<{ user: UserAggregate; BearerToken: string }> {
+    role?: UserRole,
+  ): Promise<{ user: UserAggregate; BearerToken: string; roles: UserRole[] }> {
     if (!password) {
       throw new BadRequestError("Password is required");
     }
@@ -55,7 +76,7 @@ export class AuthService implements IAuthService {
     await connectRedis();
 
     // ALWAYS fetch fresh user data for login to avoid cache issues
-    const foundUser = await this.userRepository.findByEmail(email);
+    const foundUser = await this.userRepository.findByEmail(email, role);
     if (!foundUser) {
       throw new BadRequestError("No user with that email exists");
     }
@@ -98,19 +119,30 @@ export class AuthService implements IAuthService {
       throw new BadRequestError("Email not verified");
     }
 
-    // Update cache with fresh user data after successful login
-    const cacheKey = `user:email:${email}`;
-    const userIdCacheKey = `user:${foundUser.id}`;
+    // Remember this role so the next login (without a role) opens it again
+    await this.userRepository.setLastActiveRole(
+      foundUser.id,
+      foundUser.role as UserRole,
+    );
 
+    // Login may have changed lastActiveRole → drop old cached entries first
+    await invalidateUserCache(foundUser.id);
+    await invalidateEmailCache(email);
+
+    // Update cache with fresh user data after successful login
     if (!redis) {
       throw new Error("Not initialized");
     }
-    await redis.set(cacheKey, JSON.stringify(foundUser.toJSON()), {
-      EX: 60 * 10, // 10 minutes
-    });
-    await redis.set(userIdCacheKey, JSON.stringify(foundUser.toJSON()), {
-      EX: 60 * 10, // 10 minutes
-    });
+    await redis.set(
+      userEmailCacheKey(email, foundUser.role),
+      JSON.stringify(foundUser.toJSON()),
+      { EX: 60 * 10 }, // 10 minutes
+    );
+    await redis.set(
+      userCacheKey(foundUser.id, foundUser.role),
+      JSON.stringify(foundUser.toJSON()),
+      { EX: 60 * 10 }, // 10 minutes
+    );
 
     const BearerToken = this.tokenService.generateBearerToken(
       foundUser.id,
@@ -126,11 +158,17 @@ export class AuthService implements IAuthService {
       metadata: { email: foundUser.email },
     });
 
-    return { user: foundUser, BearerToken };
+    const roles = await this.userRepository.getRoles(foundUser.id);
+    return { user: foundUser, BearerToken, roles };
   }
 
-  async findUserById(id: string): Promise<UserAggregate> {
-    const cacheKey = `user:${id}`;
+  /**
+   * @param role optional — which profile to load. Pass req.currentUser.role
+   *             from controllers so a CLIENT+ARTISAN user gets the profile
+   *             they are currently using. Omitted → first profile found.
+   */
+  async findUserById(id: string, role?: UserRole): Promise<UserAggregate> {
+    const cacheKey = userCacheKey(id, role);
     await connectRedis();
 
     try {
@@ -144,7 +182,7 @@ export class AuthService implements IAuthService {
       }
 
       // console.log(`Cache MISS for user:${id}`);
-      const user = await this.userRepository.findById(id);
+      const user = await this.userRepository.findById(id, role);
       if (!user) {
         throw new BadRequestError("User with that Id not found");
       }
@@ -161,8 +199,11 @@ export class AuthService implements IAuthService {
     }
   }
 
-  async findUserByEmail(email: string): Promise<UserAggregate> {
-    const cacheKey = `user:email:${email}`;
+  async findUserByEmail(
+    email: string,
+    role?: UserRole,
+  ): Promise<UserAggregate> {
+    const cacheKey = userEmailCacheKey(email, role);
     await connectRedis();
     if (!redis) {
       throw new Error("Not initialized");
@@ -175,7 +216,7 @@ export class AuthService implements IAuthService {
       }
 
       // console.log(`Cache MISS for user with email:${email}`);
-      const user = await this.userRepository.findByEmail(email);
+      const user = await this.userRepository.findByEmail(email, role);
       if (!user) {
         throw new BadRequestError("User with that email not found");
       }
@@ -407,7 +448,12 @@ export class AuthService implements IAuthService {
   async handleGoogleCallback(
     code: string,
     state?: string,
-  ): Promise<{ user: UserAggregate; BearerToken: string; isNewUser: boolean }> {
+  ): Promise<{
+    user: UserAggregate;
+    BearerToken: string;
+    isNewUser: boolean;
+    roles: UserRole[];
+  }> {
     try {
       // Exchange code for tokens
       // const { tokens } = await client.getToken(code);
@@ -466,24 +512,13 @@ export class AuthService implements IAuthService {
     return authUrl;
   }
 
+  // Both clear ALL role variants of the key — see infrastructure/utils/refreshUserCache.ts
   async invalidateUserCache(userId: string): Promise<void> {
-    const cacheKey = `user:${userId}`;
-    await connectRedis();
-    if (!redis) {
-      throw new Error("Not initialized");
-    }
-    await redis.del(cacheKey);
-    console.log(`Cache invalidated for user:${userId}`);
+    await invalidateUserCache(userId);
   }
 
   async invalidateEmailCache(email: string): Promise<void> {
-    const cacheKey = `user:email:${email}`;
-    await connectRedis();
-    if (!redis) {
-      throw new Error("Not initialized");
-    }
-    await redis.del(cacheKey);
-    // console.log(`Cache invalidated for email:${email}`);
+    await invalidateEmailCache(email);
   }
 
   async refreshUserCache(userId: string): Promise<UserAggregate> {
@@ -520,8 +555,8 @@ export class AuthService implements IAuthService {
     artisanId: string,
     categories: any[],
   ): Promise<UserAggregate> {
-    // Fetch artisan
-    const artisan = await this.findUserById(artisanId);
+    // Fetch the ARTISAN profile explicitly (the same id may also have a CLIENT profile)
+    const artisan = await this.findUserById(artisanId, "ARTISAN");
 
     if (!artisan) {
       throw new BadRequestError("Artisan not found");
@@ -540,11 +575,29 @@ export class AuthService implements IAuthService {
     //   cat.name.toUpperCase(),
     // );
 
-    const normalizedCategories = categories.map((cat) => ({
-      name: cat.name.toUpperCase(),
-      description: cat.description ?? "",
-      iconUrl: cat.iconUrl ?? null,
-    }));
+    // Accepts ["Phones & Laptops"] or [{ name: "PHONES_LAPTOPS" }] for the
+    // fixed list, plus at most ONE custom "Other" trade given as an object
+    // { name, description: "Phone accessories" }. See domain/value-objects/trades.ts
+    const fixedCodes: string[] = [];
+    const customLabels: string[] = [];
+    for (const cat of categories) {
+      const raw = typeof cat === "string" ? cat : cat?.name;
+      if (raw && findTrade(raw)) {
+        fixedCodes.push(raw);
+      } else if (typeof cat === "object" && (cat?.description || cat?.name)) {
+        customLabels.push(cat.description || cat.name);
+      } else {
+        throw new BadRequestError(
+          `Unknown trade "${raw}". Allowed: ${TRADES.map((t) => t.code).join(", ")} (or one custom { name, description })`,
+        );
+      }
+    }
+    if (customLabels.length > 1) {
+      throw new BadRequestError('Only one "Other" trade is allowed');
+    }
+    const normalizedCategories = toCategoryInput(
+      resolveTradeSelection(fixedCodes, customLabels[0], { required: true }),
+    ).map((c) => ({ ...c, iconUrl: null as string | null }));
 
     // Use aggregate method (DDD-safe)
     // artisan.updateCategories(new Categories(normalizedCategories));
@@ -563,7 +616,7 @@ export class AuthService implements IAuthService {
     await this.invalidateEmailCache(artisan.email);
 
     // Re-fetch fresh copy
-    const freshArtisan = await this.findUserById(artisan.id);
+    const freshArtisan = await this.findUserById(artisan.id, "ARTISAN");
 
     if (!freshArtisan) {
       throw new BadRequestError("Failed to reload artisan");
@@ -575,11 +628,16 @@ export class AuthService implements IAuthService {
   async loginWithGoogle(
     idToken: string,
     role?: "CLIENT" | "ARTISAN" | "ADMIN",
-  ): Promise<{ user: UserAggregate; BearerToken: string; isNewUser: boolean }> {
+  ): Promise<{
+    user: UserAggregate;
+    BearerToken: string;
+    isNewUser: boolean;
+    roles: UserRole[];
+  }> {
     const { email, fullName, picture, emailVerified } =
       await this.verifyGoogleToken(idToken);
 
-    let user = await this.userRepository.findByEmail(email);
+    let user = await this.userRepository.findByEmail(email, role);
     let isNewUser = false;
 
     if (!user) {
@@ -756,14 +814,220 @@ export class AuthService implements IAuthService {
       throw new BadRequestError("User creation failed");
     }
 
+    await this.userRepository.setLastActiveRole(user.id, user.role as UserRole);
+
     const BearerToken = this.tokenService.generateBearerToken(
       user.id,
       user.email,
       user.role,
     );
 
-    return { user, BearerToken, isNewUser };
+    const roles = await this.userRepository.getRoles(user.id);
+    return { user, BearerToken, isNewUser, roles };
   }
+
+  // ════════════════════════════════════════════════════════════════
+  //  MULTI-ROLE: one person (one email, one id, one wallet) can be
+  //  both CLIENT and ARTISAN. Each role is a separate profile document
+  //  (ClientModel / ArtisanModel) that shares the SAME _id.
+  // ════════════════════════════════════════════════════════════════
+
+  /**
+   * Create the second profile for a logged-in user, e.g. a client
+   * tapping "Become an artisan". Returns a token for the NEW role.
+   *
+   * - Same id     → same wallet, orders, referrals (all keyed by userId)
+   * - Same password hash, verification state, name, phone, picture
+   * - Does NOT publish UserCreatedEvent: that would make wallet-service
+   *   run referral signup again. Only ArtisanCreatedEvent is published
+   *   (so service-management / search know about the new artisan).
+   */
+  async addRole(
+    userId: string,
+    currentRole: UserRole,
+    targetRole: UserRole,
+    profileData: {
+      // ARTISAN fields
+      businessName?: string;
+      location?: string;
+      skills?: string[];
+      businessHours?: Record<string, any>;
+      trades?: string[]; // "What do you fix?" — codes or names
+      otherTrade?: string; // "+ Other"
+      // CLIENT fields
+      deliveryAddress?: {
+        street?: string;
+        city?: string;
+        postalCode?: string;
+        state?: string;
+        country?: string;
+      };
+      servicePreferences?: string[];
+    } = {},
+  ): Promise<{ user: UserAggregate; BearerToken: string; roles: UserRole[] }> {
+    if (targetRole !== "CLIENT" && targetRole !== "ARTISAN") {
+      throw new BadRequestError("You can only add a CLIENT or ARTISAN role");
+    }
+    if (currentRole === "ADMIN") {
+      throw new BadRequestError("Admin accounts cannot add other roles");
+    }
+    if (currentRole === targetRole) {
+      throw new BadRequestError(
+        `You are already using your ${targetRole} profile`,
+      );
+    }
+
+    const existingRoles = await this.userRepository.getRoles(userId);
+    if (existingRoles.includes(targetRole)) {
+      throw new BadRequestError(
+        `You already have a ${targetRole} profile — use switch-role instead`,
+      );
+    }
+
+    // The profile they are logged in with — we copy shared data from it
+    const current = await this.userRepository.findById(userId, currentRole);
+    if (!current) {
+      throw new BadRequestError("User not found");
+    }
+    if (current.isSuspended) {
+      throw new BadRequestError("Suspended accounts cannot add a new role");
+    }
+
+    // Validate trades up front (before anything is created)
+    const trades =
+      targetRole === "ARTISAN"
+        ? resolveTradeSelection(profileData.trades, profileData.otherTrade)
+        : [];
+
+    const samePassword = Password.fromHash(current.password); // keep the hash, don't re-hash
+    const verifiedAt = current.emailVerifiedAt ?? null;
+
+    let newProfile: UserAggregate;
+    if (targetRole === "ARTISAN") {
+      newProfile = UserAggregate.createArtisan(
+        current.id, // ⭐ SAME id as the client profile
+        new Email(current.email),
+        samePassword,
+        current.fullName,
+        current.phoneNumber,
+        profileData.businessName ?? "",
+        profileData.location ?? "",
+        0, // rating starts at 0
+        new SkillSet(profileData.skills ?? []),
+        new BusinessHours(profileData.businessHours ?? {}),
+        categoriesFromTrades(trades),
+        new Certificates([]),
+        current.profilePicture,
+        current.isEmailVerified,
+        null,
+        verifiedAt,
+      );
+    } else {
+      const addr = profileData.deliveryAddress ?? {};
+      newProfile = UserAggregate.createClient(
+        current.id, // ⭐ SAME id as the artisan profile
+        new Email(current.email),
+        samePassword,
+        current.fullName,
+        current.phoneNumber,
+        new DeliveryAddress(
+          addr.street ?? "",
+          addr.city ?? "",
+          addr.postalCode ?? "",
+          addr.state ?? "",
+          addr.country ?? "",
+        ),
+        new ServicePreferences(profileData.servicePreferences ?? []),
+        current.profilePicture,
+        [],
+        current.isEmailVerified,
+        null,
+        verifiedAt,
+      );
+    }
+
+    // save() adds targetRole to UserIdentity.roles ($addToSet)
+    await this.userRepository.save(newProfile);
+    await this.userRepository.setLastActiveRole(userId, targetRole);
+    await this.invalidateUserCache(userId);
+    await this.invalidateEmailCache(current.email);
+
+    if (targetRole === "ARTISAN") {
+      try {
+        await this.eventBus.publish(
+          "artisan_events",
+          new ArtisanCreatedEvent({
+            userId: newProfile.id,
+            fullName: newProfile.fullName,
+            skills: profileData.skills ?? [],
+            businessName: profileData.businessName ?? "",
+            location: profileData.location ?? "",
+            rating: 0,
+            categories: trades.map((t) => t.code),
+          }),
+        );
+      } catch (eventError: any) {
+        // Non-fatal — the profile exists; other services can be re-synced
+        console.error(
+          "Failed to publish ArtisanCreatedEvent:",
+          eventError.message,
+        );
+      }
+    }
+
+    await publishActivity({
+      action: ACTIVITY_ACTIONS.USER_PROFILE_UPDATED,
+      actorId: userId,
+      actorRole: targetRole as any,
+      service: "user-management",
+      metadata: { addedRole: targetRole },
+    });
+
+    const BearerToken = this.tokenService.generateBearerToken(
+      newProfile.id,
+      newProfile.email,
+      targetRole,
+    );
+    const roles = await this.userRepository.getRoles(userId);
+    return { user: newProfile, BearerToken, roles };
+  }
+
+  /**
+   * Switch between profiles the user already has (CLIENT ⇄ ARTISAN).
+   * No password needed — they are already authenticated. Returns a new
+   * token whose `role` is the target role; every other service reads the
+   * role from the token, so nothing else has to change.
+   */
+  async switchRole(
+    userId: string,
+    targetRole: UserRole,
+  ): Promise<{ user: UserAggregate; BearerToken: string; roles: UserRole[] }> {
+    const roles = await this.userRepository.getRoles(userId);
+    if (!roles.includes(targetRole)) {
+      throw new BadRequestError(
+        `You don't have a ${targetRole} profile yet — use add-role first`,
+      );
+    }
+
+    const user = await this.userRepository.findById(userId, targetRole);
+    if (!user) {
+      throw new BadRequestError(`${targetRole} profile not found`);
+    }
+    if (user.isSuspended) {
+      throw new BadRequestError("Your account is suspended");
+    }
+
+    await this.userRepository.setLastActiveRole(userId, targetRole);
+    await this.invalidateEmailCache(user.email); // "any" email key follows lastActiveRole
+
+    const BearerToken = this.tokenService.generateBearerToken(
+      user.id,
+      user.email,
+      targetRole,
+    );
+    return { user, BearerToken, roles };
+  }
+
   private setupEventAcknowledgment(eventId: string): Promise<EventAck> {
     return new Promise<EventAck>(async (resolve) => {
       const sub = await this.eventBus.subscribe(

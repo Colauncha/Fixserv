@@ -228,7 +228,8 @@ export class OrderController {
       const { orderId } = req.params;
       const artisanId = req.currentUser!.id;
 
-      await this.orderService.startWork(orderId, artisanId);
+      // body: { code: "0427" } — the client's 4-digit start code
+      await this.orderService.startWork(orderId, artisanId, req.body?.code);
 
       res.status(200).json({
         message: "Work started on order",
@@ -242,6 +243,24 @@ export class OrderController {
         res.status(500).json({ error: "Internal Server Error" });
       }
     }
+  };
+
+  // GET /api/orders/:orderId/start-code  (client)
+  getStartCode = async (req: Request, res: Response): Promise<void> => {
+    const startCode = await this.orderService.getStartCode(
+      req.params.orderId,
+      req.currentUser!.id,
+    );
+    res.status(200).json({ startCode });
+  };
+
+  // POST /api/orders/:orderId/start-code  (client) — new code, old one stops working
+  issueStartCode = async (req: Request, res: Response): Promise<void> => {
+    const code = await this.orderService.issueStartCode(
+      req.params.orderId,
+      req.currentUser!.id,
+    );
+    res.status(201).json({ startCode: { code, used: false } });
   };
 
   completeWork = async (req: Request, res: Response): Promise<void> => {

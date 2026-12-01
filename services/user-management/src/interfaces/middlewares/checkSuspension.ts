@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { AuthService } from "../../application/services/authService";
+import { UserRole } from "../../domain/repositories/userRepository";
 
 export const checkSuspension =
   (authService: AuthService) =>
@@ -8,7 +9,10 @@ export const checkSuspension =
       const currentUser = req.currentUser;
       if (!currentUser) return next();
 
-      const user = await authService.findUserById(currentUser.id);
+      const user = await authService.findUserById(
+        currentUser.id,
+        currentUser.role as UserRole,
+      );
 
       console.log(
         "checkSuspension",

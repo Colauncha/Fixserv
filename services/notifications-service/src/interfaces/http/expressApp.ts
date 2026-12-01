@@ -10,6 +10,7 @@ import { NotFoundError, errorHandler } from "@fixserv-colauncha/shared";
 
 import rootRouter from "./routes/rootRoutes";
 import { notificationRouter } from "./routes/notificationRoutes";
+import { deviceTokenRouter } from "./routes/deviceTokenRoutes";
 
 const app = express();
 
@@ -21,7 +22,7 @@ app.use(
   cors({
     origin: true,
     credentials: true,
-  })
+  }),
 );
 
 app.use(express.json());
@@ -31,6 +32,7 @@ app.use(morgan("dev"));
 
 app.use("/notifications", rootRouter);
 app.use("/api/notifications", notificationRouter);
+app.use("/api/notifications/token", deviceTokenRouter);
 
 app.all("*", async () => {
   throw new NotFoundError();

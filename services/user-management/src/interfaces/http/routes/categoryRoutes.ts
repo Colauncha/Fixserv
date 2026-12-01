@@ -7,6 +7,8 @@ import { requireRole } from "@fixserv-colauncha/shared";
 import { JwtTokenService } from "../../../infrastructure/services/jwtTokenService";
 import { EmailService } from "../../../infrastructure/services/emailServiceImpls";
 import { AuthService } from "../../../application/services/authService";
+import { TradeService } from "../../../application/services/tradeService";
+import { TradeController } from "../../controllers/tradeController";
 
 const router = express.Router();
 
@@ -17,6 +19,8 @@ const emailService = new EmailService();
 const tokenService = new JwtTokenService();
 const authService = new AuthService(userRepository, tokenService, emailService);
 const categoryController = new CategoryController(categoryService, authService);
+
+const tradeController = new TradeController(new TradeService(authService));
 
 const authMiddleware = new AuthMiddleware();
 
@@ -43,6 +47,32 @@ router.get(
 router.post(
   "/artisans/search",
   categoryController.searchArtisans.bind(categoryController),
+);
+
+/**
+ * Trades — the fixed list + the artisan's own ("Your trade", "+ Add a trade")
+ */
+router.get("/trades", tradeController.listAll.bind(tradeController));
+
+router.get(
+  "/my-trades",
+  authMiddleware.protect,
+  requireRole("ARTISAN"),
+  tradeController.listMine.bind(tradeController),
+);
+
+router.post(
+  "/my-trades",
+  authMiddleware.protect,
+  requireRole("ARTISAN"),
+  tradeController.add.bind(tradeController),
+);
+
+router.delete(
+  "/my-trades/:trade",
+  authMiddleware.protect,
+  requireRole("ARTISAN"),
+  tradeController.remove.bind(tradeController),
 );
 
 /**

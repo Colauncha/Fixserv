@@ -7,7 +7,8 @@ import { ReferralCodeModel } from "../../infrastructure/persistence/models/refer
 export class WalletController {
   static async lockFundsForOrderHandler(req: any, res: any) {
     try {
-      const { userId, orderId, amount } = req.body;
+      // artisanId + title let the artisan see this money "In SafePay"
+      const { userId, orderId, amount, artisanId, title } = req.body;
 
       if (!userId || !orderId || !amount) {
         return res.status(400).json({
@@ -20,12 +21,17 @@ export class WalletController {
         userId,
         orderId,
         amount,
+        { artisanId, title },
       );
 
       res.status(200).json({
         success: true,
         message: result.message,
-        data: result,
+        data: {
+          message: result.message,
+          balance: result.wallet?.balance,
+          lockedBalance: result.wallet?.lockedBalance,
+        },
       });
     } catch (error: any) {
       console.error("Lock funds endpoint error:", error);
@@ -46,11 +52,12 @@ export class WalletController {
         });
       }
 
-      await WalletService.releaseFundsToArtisan(orderId, artisanId, clientId);
+      const result = await WalletService.releaseFundsToArtisan(orderId, artisanId, clientId);
 
       res.status(200).json({
         success: true,
-        message: "Funds released successfully",
+        message: result.released ? "Funds released successfully" : "Funds were already released",
+        data: result,
       });
     } catch (error: any) {
       console.error("Release funds endpoint error:", error);
@@ -1087,16 +1094,12 @@ export class WalletController {
    */
   static async redeemFixpointsHandler(req: any, res: any) {
     try {
-      const { userId, points } = req.body;
+      // Always the logged-in user (body.userId is ignored — it let anyone
+      // redeem someone else's points)
+      const userId = req.currentUser?.id;
+      const { points } = req.body ?? {};
 
-      if (!userId || !points) {
-        return res.status(400).json({
-          success: false,
-          message: "Missing required fields: userId, points",
-        });
-      }
-
-      if (typeof points !== "number" || points <= 0) {
+      if (points !== undefined && (typeof points !== "number" || points <= 0)) {
         return res.status(400).json({
           success: false,
           message: "Points must be a positive number",
@@ -1107,7 +1110,7 @@ export class WalletController {
 
       res.status(200).json({
         success: true,
-        message: `Successfully redeemed ${points} fixpoints for ₦${result.nairaAmount}`,
+        message: `Successfully redeemed ${result.pointsRedeemed} fixpoints for ₦${result.nairaAmount}`,
         data: result,
       });
     } catch (error: any) {

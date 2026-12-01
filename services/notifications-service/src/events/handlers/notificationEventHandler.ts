@@ -1,14 +1,23 @@
+import axios from "axios";
 import { RedisEventBus } from "@fixserv-colauncha/shared";
 import { NotificationService } from "../../application/services/notificationService";
+import { PushNotificationService } from "../../infrastructure/push/pushNotificationService";
+import { EmailNotificationService } from "../../infrastructure/email/emailNotificationService";
+import { JobRequestNotificationHandler } from "./jobRequestNotificationHandler";
 
 export class NotificationEventHandler {
   private eventBus: RedisEventBus;
   private notificationService: NotificationService;
   private subscriptions: { unsubscribe: () => Promise<void> }[] = [];
 
+  private jobRequestNotifications: JobRequestNotificationHandler;
+
   constructor(notificationService: NotificationService) {
     this.eventBus = RedisEventBus.instance(process.env.REDIS_URL);
     this.notificationService = notificationService;
+    this.jobRequestNotifications = new JobRequestNotificationHandler(
+      notificationService,
+    );
   }
 
   async setupSubscriptions(): Promise<void> {
@@ -22,6 +31,9 @@ export class NotificationEventHandler {
             break;
           case "CertificateApprovedEvent":
             await this.handleCertificateApproved(evt);
+            break;
+          case "WorkshopVerifiedEvent":
+            await this.handleWorkshopVerified(evt);
             break;
           case "CertificateRejectedEvent":
             await this.handleCertificateRejected(evt);
@@ -92,6 +104,13 @@ export class NotificationEventHandler {
           case "DisputeResolved":
             await this.handleDisputeResolved(evt);
             break;
+          default:
+            // Job requests, quotes and chat (mobile flow)
+            await this.jobRequestNotifications
+              .handle(evt)
+              .catch((err) =>
+                console.error(`Error handling ${evt.eventName}:`, err),
+              );
         }
       },
     );
@@ -123,6 +142,9 @@ export class NotificationEventHandler {
             break;
           case "WalletTopUpFailed":
             await this.handleWalletTopUpFailed(evt);
+            break;
+          case "WalletTransferReceived": // "Send to a person"
+            await this.handleWalletTransferReceived(evt);
             break;
         }
       },
@@ -276,6 +298,9 @@ export class NotificationEventHandler {
   }
 
   private async handleOrderCreated(event: any): Promise<void> {
+    // Orders booked from an accepted quote are announced by the
+    // QuoteAccepted handler (jobRequestNotificationHandler.ts) — avoid duplicates
+    if (event.payload?.source === "QUOTE") return;
     try {
       console.log("event:", event);
       // Notify artisan about new order
@@ -305,6 +330,33 @@ export class NotificationEventHandler {
           amount: event.payload.price,
         },
       });
+
+      //push
+      await PushNotificationService.sendToUser(event.payload.artisanId, {
+        title: "New Order Received",
+        body: `You have received a new order for ${event.payload.title}.`,
+      });
+
+      await PushNotificationService.sendToUser(
+        event.payload.clientId,
+        {
+          title: "Order Confirmed",
+          body: `Your repair request for ${event.payload.title} has been sent to the artisan.`,
+        },
+        { eventId: event.payload.orderId, screen: "OrderDetail" },
+      );
+
+      //Email
+      const client = await this.getUserInfo(event.payload.clientId);
+      if (client) {
+        await EmailNotificationService.orderCreated({
+          clientEmail: client.email,
+          clientName: client.fullName,
+          orderId: event.payload.orderId,
+          serviceTitle: event.payload.title,
+          price: event.payload.price,
+        });
+      }
 
       console.log(
         `Order notifications created for order: ${event.payload.orderId}`,
@@ -461,6 +513,9 @@ export class NotificationEventHandler {
   // Also add handlers for accept/reject so the CLIENT gets notified too:
   private async handleOrderAccepted(event: any): Promise<void> {
     try {
+      const { orderId, clientId, artisanId, estimatedCompletionDate } =
+        event.payload;
+
       await this.notificationService.createNotification({
         userId: event.payload.clientId,
         type: "ORDER_ACCEPTED",
@@ -476,6 +531,34 @@ export class NotificationEventHandler {
           estimatedCompletionDate: event.payload.estimatedCompletionDate,
         },
       });
+
+      //push
+      await PushNotificationService.sendToUser(
+        clientId,
+        {
+          title: "Order Accepted ✅",
+          body: "The artisan has accepted your repair request.",
+        },
+        { orderId, screen: "OrderDetail" },
+      );
+
+      // Email
+      const [client, artisan] = await Promise.all([
+        this.getUserInfo(clientId),
+        this.getUserInfo(artisanId),
+      ]);
+      if (client) {
+        await EmailNotificationService.orderAccepted({
+          clientEmail: client.email,
+          clientName: client.fullName,
+          orderId,
+          serviceTitle: event.payload.title ?? "your repair",
+          artisanName: artisan?.fullName ?? "Your artisan",
+          estimatedDate: estimatedCompletionDate
+            ? new Date(estimatedCompletionDate).toLocaleDateString("en-NG")
+            : undefined,
+        });
+      }
       console.log(
         `✅ Order accepted notification sent to client: ${event.payload.clientId}`,
       );
@@ -486,6 +569,9 @@ export class NotificationEventHandler {
 
   private async handleOrderRejected(event: any): Promise<void> {
     try {
+      const { orderId, clientId, artisanId, rejectionReason, rejectionNote } =
+        event.payload;
+
       await this.notificationService.createNotification({
         userId: event.payload.clientId,
         type: "ORDER_REJECTED",
@@ -520,6 +606,37 @@ export class NotificationEventHandler {
         },
       });
 
+      // Push
+      await PushNotificationService.sendToUser(
+        clientId,
+        {
+          title: "Order Update",
+          body: `Your order was not accepted. Funds returned to your wallet.`,
+        },
+        { orderId, screen: "OrderDetail" },
+      );
+
+      await PushNotificationService.sendToUser(
+        artisanId,
+        {
+          title: "Order Update",
+          body: `You have rejected the order from client ${event.payload.clientId}.`,
+        },
+        { orderId, screen: "OrderDetail" },
+      );
+
+      // Email
+      const client = await this.getUserInfo(clientId);
+      if (client) {
+        await EmailNotificationService.orderRejected({
+          clientEmail: client.email,
+          clientName: client.fullName,
+          orderId,
+          serviceTitle: event.payload.title ?? "your repair",
+          rejectionReason: rejectionNote ?? rejectionReason,
+        });
+      }
+
       console.log(
         `✅ Order rejected notification sent to client: ${event.payload.clientId} and artisan: ${event.payload.artisanId} for order: ${event.payload.orderId}`,
       );
@@ -530,6 +647,9 @@ export class NotificationEventHandler {
 
   private async handleWorkStarted(event: any): Promise<void> {
     try {
+      const { orderId, clientId, artisanId, deviceBrand, deviceModel } =
+        event.payload;
+
       await this.notificationService.createNotification({
         userId: event.payload.clientId,
         type: "WORK_STARTED",
@@ -544,6 +664,33 @@ export class NotificationEventHandler {
           serviceRequired: event.payload.serviceRequired,
         },
       });
+
+      // Push
+      await PushNotificationService.sendToUser(
+        clientId,
+        {
+          title: "Work Started 🔧",
+          body: `Your ${deviceBrand} ${deviceModel} is being repaired.`,
+        },
+        { orderId, screen: "OrderDetail" },
+      );
+
+      // Email
+      const [client, artisan] = await Promise.all([
+        this.getUserInfo(clientId),
+        this.getUserInfo(artisanId),
+      ]);
+      if (client) {
+        await EmailNotificationService.workStarted({
+          clientEmail: client.email,
+          clientName: client.fullName,
+          orderId,
+          artisanName: artisan?.fullName ?? "Your artisan",
+          deviceBrand,
+          deviceModel,
+        });
+      }
+
       console.log(
         `✅ Work started notification sent to client: ${event.payload.clientId}`,
       );
@@ -553,6 +700,8 @@ export class NotificationEventHandler {
   }
   private async handleWorkCompleted(event: any): Promise<void> {
     try {
+      const { orderId, clientId, artisanId } = event.payload;
+
       await this.notificationService.createNotification({
         userId: event.payload.clientId,
         type: "WORK_COMPLETED",
@@ -567,6 +716,32 @@ export class NotificationEventHandler {
           serviceRequired: event.payload.serviceRequired,
         },
       });
+
+      // Push
+      await PushNotificationService.sendToUser(
+        clientId,
+        {
+          title: "Repair Complete! ✅",
+          body: "Your device has been repaired. Open the app to confirm.",
+        },
+        { orderId, screen: "OrderDetail" },
+      );
+
+      // Email
+      const [client, artisan] = await Promise.all([
+        this.getUserInfo(clientId),
+        this.getUserInfo(artisanId),
+      ]);
+      if (client) {
+        await EmailNotificationService.workCompleted({
+          clientEmail: client.email,
+          clientName: client.fullName,
+          orderId,
+          serviceTitle: event.payload.serviceTitle ?? "your repair",
+          artisanName: artisan?.fullName ?? "Your artisan",
+        });
+      }
+
       console.log(
         `✅ Work completed notification sent to client: ${event.payload.clientId}`,
       );
@@ -619,6 +794,36 @@ export class NotificationEventHandler {
         },
       });
 
+      // Push to artisan
+      await PushNotificationService.sendToUser(
+        artisanId,
+        {
+          title: "Payment Released 💰",
+          body: `₦${amount.toLocaleString()} has been added to your wallet.`,
+        },
+        { orderId, screen: "Wallet" },
+      );
+
+      await PushNotificationService.sendToUser(
+        clientId,
+        {
+          title: "Payment Released 💰",
+          body: `Your payment of ₦${amount.toLocaleString()} has been released to the artisan for order ${orderId}.`,
+        },
+        { orderId, screen: "OrderDetail" },
+      );
+
+      // Email to artisan
+      const artisan = await this.getUserInfo(artisanId);
+      if (artisan) {
+        await EmailNotificationService.paymentReleased({
+          artisanEmail: artisan.email,
+          artisanName: artisan.fullName,
+          orderId,
+          amount,
+        });
+      }
+
       console.log(
         `✅ Payment released notification sent to client: ${event.payload.clientId} and artisan: ${event.payload.artisanId} for order: ${event.payload.orderId}`,
       );
@@ -628,6 +833,7 @@ export class NotificationEventHandler {
   }
   private async handleOrderCancelled(event: any): Promise<void> {
     try {
+      const { orderId, clientId, artisanId } = event.payload;
       // Notify artisan that client cancelled
       await this.notificationService.createNotification({
         userId: event.payload.artisanId,
@@ -661,6 +867,37 @@ export class NotificationEventHandler {
           serviceRequired: event.payload.serviceRequired,
         },
       });
+
+      // Push to artisan
+      await PushNotificationService.sendToUser(
+        artisanId,
+        {
+          title: "Order Cancelled",
+          body: "A client has cancelled their order.",
+        },
+        { orderId, screen: "Orders" },
+      );
+
+      await PushNotificationService.sendToUser(
+        clientId,
+        {
+          title: "Order Cancelled",
+          body: "Your order has been cancelled.",
+        },
+        { orderId, screen: "Orders" },
+      );
+
+      // Email to artisan only (client already knows — they cancelled)
+      const artisan = await this.getUserInfo(artisanId);
+      if (artisan) {
+        await EmailNotificationService.orderCancelled({
+          artisanEmail: artisan.email,
+          artisanName: artisan.fullName,
+          orderId,
+          serviceTitle: event.payload.serviceTitle ?? "a repair",
+        });
+      }
+
       console.log(
         `✅ Order cancelled notifications sent for order: ${
           event.payload.orderId
@@ -704,7 +941,7 @@ export class NotificationEventHandler {
         title: isSuccess ? "Withdrawal Successful" : "Withdrawal Failed",
         message: isSuccess
           ? `₦${amount.toLocaleString()} has been successfully sent to your account ending in ${accountNumber.slice(-4)}.`
-          : `Your withdrawal of ₦${amount.toLocaleString()} failed. Your funds have been refunded to your wallet.`,
+          : `Your withdrawal of ₦${amount.toLocaleString()} didn't go through. The money is back in your earnings.`,
         data: {
           amount,
           accountNumber: accountNumber.slice(-4),
@@ -717,6 +954,22 @@ export class NotificationEventHandler {
       console.error("Error handling WalletWithdrawal event:", error);
     }
   }
+  private async handleWalletTransferReceived(event: any): Promise<void> {
+    try {
+      const { userId, senderName, amount, reference, note } = event.payload;
+      await this.notificationService.createNotification({
+        userId,
+        type: "WALLET_TOPUP",
+        title: "Money received",
+        message: `${senderName} sent you ₦${Number(amount).toLocaleString()}${note ? ` — "${note}"` : ""}. It's in your Fixserv wallet.`,
+        data: { amount, reference, senderName },
+      });
+      console.log(`✅ Transfer-received notification sent to user: ${userId}`);
+    } catch (error) {
+      console.error("Error handling WalletTransferReceived event:", error);
+    }
+  }
+
   private async handleWalletTopUpFailed(event: any): Promise<void> {
     try {
       const { userId, amount, reason } = event.payload;
@@ -855,19 +1108,41 @@ export class NotificationEventHandler {
     );
   }
 
+  private async handleWorkshopVerified(event: any): Promise<void> {
+    try {
+      const { userId, shopName, area, verifiedAt } = event.payload;
+      await this.notificationService.createNotification({
+        userId,
+        type: "CERTIFICATE_APPROVED",
+        title: "Your workshop is verified 🏠✅",
+        message: `${shopName ?? "Your workshop"} is now a Verified workshop. Clients see "Drop-off in ${area ?? "your area"}" on your profile.`,
+        data: { kind: "WORKSHOP", shopName, area, verifiedAt },
+      });
+    } catch (error) {
+      console.error("Error handling WorkshopVerified event:", error);
+    }
+  }
+
   private async handleCertificateApproved(event: any): Promise<void> {
     try {
-      const { userId, certificateName, approvedAt } = event.payload;
+      const { userId, certificateName, approvedAt, kind = "SKILL" } = event.payload;
+      const workshopDoc = kind === "WORKSHOP_PHOTO" || kind === "PROOF_OF_ADDRESS";
 
       await this.notificationService.createNotification({
         userId,
         type: "CERTIFICATE_APPROVED",
-        title: "Certificate Approved! ✅",
-        message: `Great news! Your certificate "${certificateName}" has been approved. You are now a verified artisan on Fixserv.`,
+        title: kind === "GOVERNMENT_ID" ? "ID approved ✅" : workshopDoc ? "Workshop document approved" : "Certificate Approved! ✅",
+        message:
+          kind === "GOVERNMENT_ID"
+            ? "Your ID has been approved. You are verified on Fixserv."
+            : workshopDoc
+              ? `Your "${certificateName}" has been approved. We will let you know when your workshop is verified.`
+              : `Great news! Your certificate "${certificateName}" has been approved. Clients now see you as certified.`,
         data: {
           certificateName,
+          kind,
           approvedAt,
-          isNowVerified: true,
+          isNowVerified: !workshopDoc,
         },
       });
 
@@ -954,6 +1229,20 @@ export class NotificationEventHandler {
       console.log(`✅ Reinstatement notification sent to user ${userId}`);
     } catch (error) {
       console.error("Error handling AccountUnsuspended event:", error);
+    }
+  }
+
+  private async getUserInfo(
+    userId: string,
+  ): Promise<{ email: string; fullName: string } | null> {
+    try {
+      const res = await axios.get(
+        `${process.env.USER_MANAGEMENT_URL}/user/${userId}`,
+        { timeout: 5000, headers: { "X-Internal-Service": "true" } },
+      );
+      return { email: res.data.email, fullName: res.data.fullName };
+    } catch {
+      return null; // non-fatal — email just won't send
     }
   }
 }

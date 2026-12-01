@@ -19,6 +19,10 @@ export class UserController {
         role,
         phoneNumber,
         referralCode,
+        // artisan signup "What do you fix?": codes or names from
+        // GET /api/category/trades, plus optional "+ Other" text
+        trades,
+        otherTrade,
         //...roleData
       } = req.body;
 
@@ -29,9 +33,8 @@ export class UserController {
         role,
         phoneNumber,
         referralCode,
-        //roleData.clientData,
-        //roleData.artisanData,
-        //roleData.adminData
+        undefined, // clientData
+        role === "ARTISAN" ? { trades, otherTrade } : undefined, // artisanData
       );
 
       res.status(201).json({

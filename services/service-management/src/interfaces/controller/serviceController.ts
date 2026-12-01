@@ -2,53 +2,29 @@ import { Request, Response } from "express";
 import { ServiceService } from "../../application/services/serviceService";
 import { BadRequestError } from "@fixserv-colauncha/shared";
 import { ServiceRepositoryImpl } from "../../infrastructure/serviceRepositoryImpl";
+import { serviceToJson } from "../../infrastructure/persistence/serviceMapper";
+import { PriceInsightsService } from "../../application/services/priceInsightsService";
+import { ArtisanRatesRepositoryImpl } from "../../infrastructure/artisanRatesRepositoryImpl";
 
 export class ServiceController {
   private serviceRepository = new ServiceRepositoryImpl();
-  constructor(private serviceService: ServiceService) {}
+  constructor(
+    private serviceService: ServiceService,
+    private insights: PriceInsightsService = new PriceInsightsService(
+      new ArtisanRatesRepositoryImpl(),
+    ),
+  ) {}
 
   async create(req: Request, res: Response): Promise<void> {
     try {
-      const { title, description, bio, price, estimatedDuration, rating } =
-        req.body;
-
-      // Input validation
-      if (
-        !title ||
-        !description ||
-        !bio ||
-        price === undefined ||
-        !estimatedDuration
-      ) {
-        throw new BadRequestError("Missing required fields");
-      }
-
-      if (typeof price !== "number" || price <= 0) {
-        throw new BadRequestError("Price must be a positive number");
-      }
-
-      const service = await this.serviceService.createService(
+      // body: { title, pricingType?, price?, serviceModes?, trade?,
+      //         description?, bio?, estimatedDuration? }  (validated in addService)
+      const service = await this.serviceService.addService(
         req.currentUser!.id,
-        title,
-        description,
-        bio,
-        price,
-        estimatedDuration,
-        rating,
+        req.body ?? {},
       );
 
-      res.status(201).json({
-        id: service.id,
-        artisanId: service.artisanId,
-        title: service.details.title,
-        description: service.details.description,
-        bio: service.details.bio,
-        price: service.details.price,
-        estimatedDuration: service.details.estimatedDuration,
-        isActive: service.isActive,
-        rating: service.rating,
-        skillSet: service.skillSet.toArray(),
-      });
+      res.status(201).json(serviceToJson(service));
     } catch (error: any) {
       if (error instanceof BadRequestError) {
         res.status(400).json({ error: error.message });
@@ -69,21 +45,10 @@ export class ServiceController {
         throw new BadRequestError("Artisan ID is required");
       }
 
-      const services = await this.serviceService.listArtisanServices(artisanId);
-
-      res.status(200).json(
-        services.map((service) => ({
-          id: service.id,
-          title: service.details.title,
-          description: service.details.description,
-          bio: service.details.bio,
-          price: service.details.price,
-          estimatedDuration: service.details.estimatedDuration,
-          isActive: service.isActive,
-          rating: service.rating,
-          skillSet: service.skillSet.toArray(),
-        })),
-      );
+      // each service + typicalRange ("Typical: ₦10k – ₦45k")
+      res
+        .status(200)
+        .json(await this.serviceService.listArtisanServicesWithInsights(artisanId, this.insights));
     } catch (error) {
       if (error instanceof BadRequestError) {
         res.status(400).json({ error: error.message });
@@ -100,8 +65,17 @@ export class ServiceController {
         throw new BadRequestError("Service ID is required");
       }
       const service = await this.serviceService.getServiceById(serviceId);
+      // keep the domain shape (order-management reads service.details.price)
       res.status(200).json(service);
-    } catch (error: any) {}
+    } catch (error: any) {
+      // (this catch used to be empty, so the request never got a response)
+      if (error instanceof BadRequestError) {
+        res.status(404).json({ error: error.message });
+      } else {
+        console.error("Get service error:", error);
+        res.status(500).json({ error: "Failed to fetch service" });
+      }
+    }
   }
 
   async updateService(req: Request, res: Response): Promise<void> {
@@ -121,6 +95,9 @@ export class ServiceController {
         "price",
         "estimatedDuration",
         "isActive",
+        "pricingType",
+        "serviceModes",
+        "trade",
       ];
 
       const validUpdates = Object.fromEntries(
@@ -158,20 +135,7 @@ export class ServiceController {
         page,
         limit,
       );
-      res.status(200).json(
-        services.map((service) => ({
-          id: service.id,
-          artisanId: service.artisanId,
-          title: service.details.title,
-          description: service.details.description,
-          bio: service.details.bio,
-          price: service.details.price,
-          estimatedDuration: service.details.estimatedDuration,
-          isActive: service.isActive,
-          rating: service.rating,
-          skillSet: service.skillSet.toArray(),
-        })),
-      );
+      res.status(200).json(services.map(serviceToJson));
     } catch (error) {
       console.error("Error fetching services:", error);
       res.status(500).json({ error: "Failed to fetch services" });

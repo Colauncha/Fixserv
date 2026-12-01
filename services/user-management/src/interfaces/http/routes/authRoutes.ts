@@ -11,6 +11,14 @@ import { body } from "express-validator";
 import { EmailService } from "../../../infrastructure/services/emailServiceImpls";
 import expressListEndpoints from "express-list-endpoints";
 import { checkSuspension } from "../../middlewares/checkSuspension";
+import {
+  InternalUserController,
+  requireInternalKey,
+} from "../../controllers/internalUserController";
+import { UserRole } from "../../../domain/repositories/userRepository";
+import { ArtisanLocationController } from "../../controllers/artisanLocationController";
+import { ArtisanLocationService } from "../../../application/services/artisanLocationService";
+import { ArtisanLocationRepositoryImpl } from "../../../infrastructure/persistence/artisanLocationRepositoryImpl";
 
 const router = express.Router();
 
@@ -19,6 +27,9 @@ const userRepository = new UserRepositoryImpl();
 const tokenService = new JwtTokenService();
 const authService = new AuthService(userRepository, tokenService, emailService);
 const authController = new AuthController(authService);
+const artisanLocationController = new ArtisanLocationController(
+  new ArtisanLocationService(new ArtisanLocationRepositoryImpl()),
+);
 
 const authMiddleware = new AuthMiddleware();
 const validate = new ValidateRequest();
@@ -63,6 +74,28 @@ router.post(
   authController.login.bind(authController),
 );
 
+// ── Multi-role (one email + one wallet, CLIENT ⇄ ARTISAN) ──
+// Create the other profile, e.g. client → "Become an artisan"
+router.post(
+  "/add-role",
+  authMiddleware.protect,
+  requireRole("ARTISAN", "CLIENT"),
+  [body("role").isIn(["CLIENT", "ARTISAN"]).withMessage("Invalid role")],
+  validate.validateRequest,
+  checkSuspension(authService),
+  authController.addRole.bind(authController),
+);
+
+// Switch to a profile the user already has → returns a new token
+router.post(
+  "/switch-role",
+  authMiddleware.protect,
+  requireRole("ARTISAN", "CLIENT"),
+  [body("role").isIn(["CLIENT", "ARTISAN"]).withMessage("Invalid role")],
+  validate.validateRequest,
+  authController.switchRole.bind(authController),
+);
+
 router.get(
   "/dashboard/users",
   authMiddleware.protect,
@@ -90,7 +123,11 @@ router.get(
   authMiddleware.protect,
   requireRole("ADMIN", "ARTISAN", "CLIENT"),
   async (req: Request, res: Response) => {
-    const user = await userRepository.findById(req.currentUser!.id);
+    // Return the profile matching the token's role (CLIENT or ARTISAN)
+    const user = await userRepository.findById(
+      req.currentUser!.id,
+      req.currentUser!.role as UserRole,
+    );
     res.status(200).send(user);
   },
 );
@@ -157,6 +194,47 @@ router.post(
 router.post(
   "/internal/bulk-user-details",
   authController.getBulkUserDetails.bind(authController),
+);
+
+// wallet-service "Send to a person" search (internal key only)
+const internalUserController = new InternalUserController();
+router.post(
+  "/internal/users/search",
+  requireInternalKey,
+  internalUserController.searchUsers.bind(internalUserController),
+);
+
+// ---- Artisan GPS location (for "artisans within 10km" job requests) ----
+router.patch(
+  "/artisan/location",
+  authMiddleware.protect,
+  requireRole("ARTISAN"),
+  checkSuspension(authService),
+  // body: { latitude, longitude, area? }                 → live location
+  //       { latitude, longitude, workshop: {...} }        → "Verify your workshop" step 1
+  //       { submitWorkshop: true }                         → step 4 "Check and submit"
+  [
+    body("latitude").optional().isFloat({ min: -90, max: 90 }),
+    body("longitude").optional().isFloat({ min: -180, max: 180 }),
+    body("area").optional().isString().isLength({ max: 100 }),
+    body("workshop").optional().isObject(),
+    body("submitWorkshop").optional().isBoolean(),
+  ],
+  validate.validateRequest,
+  artisanLocationController.updateMyLocation.bind(artisanLocationController),
+);
+
+router.get(
+  "/artisan/location",
+  authMiddleware.protect,
+  requireRole("ARTISAN"),
+  artisanLocationController.getMyLocation.bind(artisanLocationController),
+);
+
+// Called by order-management when a client posts a job request
+router.post(
+  "/internal/artisans/nearby",
+  artisanLocationController.findNearby.bind(artisanLocationController),
 );
 
 router.patch(

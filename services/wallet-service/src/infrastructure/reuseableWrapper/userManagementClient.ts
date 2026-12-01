@@ -1,5 +1,16 @@
 import axios from "axios";
 import { BadRequestError } from "@fixserv-colauncha/shared";
+import { internalServiceKey } from "../../interfaces/http/middlewares/accessGuards";
+
+export interface UserSummary {
+  id: string;
+  fullName: string;
+  email?: string;
+  phoneNumber?: string;
+  role?: string;
+  businessName?: string;
+  profilePicture?: string | null;
+}
 
 export class UserManagementClient {
   private static baseUrl = process.env.USER_MANAGEMENT_URL;
@@ -53,6 +64,35 @@ export class UserManagementClient {
     } catch (error: any) {
       console.error("Failed to fetch bulk user details:", error.message);
       return {};
+    }
+  }
+
+  // One user (name is needed for the payout-account name check)
+  static async getUser(userId: string): Promise<UserSummary | null> {
+    const map = await this.getBulkUserDetails([userId]);
+    const user: any = map[userId];
+    return user ? { id: userId, ...user } : null;
+  }
+
+  // "Send to a person" search: name, phone or email.
+  // user-management: POST /api/admin/internal/users/search (internal key only)
+  static async searchUsers(q: string, limit = 10): Promise<UserSummary[]> {
+    try {
+      const response = await axios.post(
+        `${this.baseUrl}/internal/users/search`,
+        { q, limit },
+        {
+          timeout: 10000,
+          headers: {
+            "X-Internal-Service": "true",
+            "x-internal-key": internalServiceKey(),
+          },
+        },
+      );
+      return response.data?.data ?? [];
+    } catch (error: any) {
+      console.error("User search failed:", error.response?.data || error.message);
+      throw new BadRequestError("Could not search users right now. Please try again.");
     }
   }
 }

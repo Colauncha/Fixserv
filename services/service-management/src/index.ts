@@ -11,6 +11,7 @@ import { ArtisanEventsHandler } from "./events/handlers/artisanEventHandler";
 import { ReviewEventsHandler } from "./events/handlers/reviewEventHandler";
 import { connectRedis } from "@fixserv-colauncha/shared";
 import { OrderEventHandler } from "./events/handlers/orderEventsHandler";
+import { ServiceRepositoryImpl } from "./infrastructure/serviceRepositoryImpl";
 
 if (!process.env.JWT_KEY) {
   throw new Error("JWT SECRET must be defined");
@@ -24,6 +25,12 @@ const start = async (): Promise<void> => {
 
   await connectDB();
   await connectRedis();
+
+  // Services created before titleKey existed (price insights / popular list)
+  await new ServiceRepositoryImpl()
+    .backfillTitleKeys()
+    .then((n) => n && console.log(`🔑 Backfilled titleKey on ${n} service(s)`))
+    .catch((err) => console.error("titleKey backfill failed:", err.message));
 
   // Start HTTP server immediately — don't wait for event bus
   const server = app.listen(4001, () => {

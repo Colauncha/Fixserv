@@ -29,10 +29,29 @@ import {
   OrderCancelledEvent,
   DisputeResolvedEvent,
 } from "../../events/orderEvents";
-import { WalletClient } from "../../infrastructure/reuseableWrapper/walletClient";
+import { WalletClient, orderTitle } from "../../infrastructure/reuseableWrapper/walletClient";
+import { OrderModel } from "../../infrastructure/persistence/models/orderModel";
+
+// SafePay: if the client neither confirms nor disputes within this many hours
+// of the artisan marking the job done, the money is released automatically.
+export const SAFEPAY_AUTO_RELEASE_HOURS = 24;
 import { IServiceRepository } from "../../modules_from_other_services/domain/repository/serviceRepository";
 import { ServiceModel } from "../../modules_from_other_services/infrastructure/persistence/model/serviceModel";
 import { v4 as uuidv4 } from "uuid";
+import { StartCodeService } from "./startCodeService";
+
+// "Quote after inspection" services have no fixed price, so they can't be
+// booked directly — the client sends a job request and accepts a quote.
+function assertDirectlyBookable(service: any) {
+  if (
+    service?.pricingType === "QUOTE_AFTER_INSPECTION" ||
+    !(Number(service?.details?.price) > 0)
+  ) {
+    throw new BadRequestError(
+      "This service is priced after inspection. Send a repair request to get a quote.",
+    );
+  }
+}
 
 export class OrderService {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
@@ -40,6 +59,7 @@ export class OrderService {
   constructor(
     private serviceRepository: IServiceRepository,
     private orderRepository: OrderRepository,
+    private startCodes: StartCodeService = new StartCodeService(),
   ) {}
   async createOrder(
     clientId: string,
@@ -54,6 +74,14 @@ export class OrderService {
     serviceRequired: string,
   ): Promise<Order> {
     const service = await getServiceById(serviceId);
+
+    // A person can be both CLIENT and ARTISAN (same id, same wallet).
+    // Hiring yourself would lock and release funds in the same wallet.
+    if (service.artisanId === clientId) {
+      throw new BadRequestError("You cannot book your own service");
+    }
+    assertDirectlyBookable(service);
+
     const client = await getClientById(clientId);
 
     console.log("Client ID from object:", client.id);
@@ -90,6 +118,7 @@ export class OrderService {
       client.id,
       saveOrder.id,
       saveOrder.price,
+      { artisanId: saveOrder.artisanId, title: orderTitle(saveOrder) },
     );
 
     //PUBLISH Event//
@@ -223,6 +252,35 @@ export class OrderService {
     });
   }
 
+  // Runs from the maintenance timer (index.ts). Disputed orders are not
+  // WORK_COMPLETED any more, so they are never auto-released.
+  async autoReleaseCompletedWork(limit = 50): Promise<number> {
+    const cutoff = new Date(Date.now() - SAFEPAY_AUTO_RELEASE_HOURS * 60 * 60 * 1000);
+    const due = await OrderModel.find(
+      {
+        status: "WORK_COMPLETED",
+        statusHistory: {
+          $elemMatch: { status: "WORK_COMPLETED", timestamp: { $lte: cutoff } },
+        },
+      },
+      { _id: 1 },
+    )
+      .limit(limit)
+      .lean();
+
+    let released = 0;
+    for (const { _id } of due) {
+      try {
+        await this.releasePayment(String(_id));
+        released++;
+        console.log(`⏱️ SafePay auto-released for order ${_id}`);
+      } catch (error: any) {
+        console.error(`Auto-release failed for order ${_id}:`, error.message);
+      }
+    }
+    return released;
+  }
+
   async markAsDisputed(orderId: string, disputeId: string): Promise<void> {
     const order = await this.orderRepository.findById(orderId);
     if (!order) throw new Error("Order not found");
@@ -324,7 +382,13 @@ export class OrderService {
     });
   }
 
-  async startWork(orderId: string, artisanId: string): Promise<void> {
+  // startCode: the client's 4-digit code (required when the order has one —
+  // all quote bookings do; see StartCodeService)
+  async startWork(
+    orderId: string,
+    artisanId: string,
+    startCode?: string,
+  ): Promise<void> {
     const order = await this.orderRepository.findById(orderId);
     if (!order) throw new BadRequestError("Order not found");
 
@@ -333,7 +397,10 @@ export class OrderService {
     }
 
     const aggregate = new OrderAggregate(order);
-    aggregate.startWork();
+    aggregate.startWork(); // validates status first (in memory)
+
+    // Then the code — so a wrong-status order never burns an attempt
+    await this.startCodes.verifyForStart(orderId, startCode);
 
     await this.orderRepository.update(aggregate.order);
 
@@ -359,6 +426,31 @@ export class OrderService {
       service: "order-service",
       metadata: { clientId: order.clientId },
     });
+  }
+
+  // ---- 4-digit start code (client side) ----
+
+  // Client's booking screen: shows the code (null if the order has none)
+  async getStartCode(orderId: string, clientId: string) {
+    const order = await this.orderRepository.findById(orderId);
+    if (!order || order.clientId !== clientId) {
+      throw new BadRequestError("Order not found");
+    }
+    return this.startCodes.getForClient(orderId, clientId);
+  }
+
+  // Client generates a (new) code — only before the job has started
+  async issueStartCode(orderId: string, clientId: string): Promise<string> {
+    const order = await this.orderRepository.findById(orderId);
+    if (!order || order.clientId !== clientId) {
+      throw new BadRequestError("Order not found");
+    }
+    if (order.status !== "ACCEPTED") {
+      throw new BadRequestError(
+        "A start code can only be generated before the job starts",
+      );
+    }
+    return this.startCodes.issue(orderId, clientId);
   }
 
   async completeWork(orderId: string, artisanId: string): Promise<void> {
@@ -534,77 +626,95 @@ export class OrderService {
       { EX: 1800 },
     );
 
-    // Search for matching services based on serviceRequired
-    const matchingServices = await this.searchMatchingServices(serviceRequired);
+    // Search for matching services based on what the client described.
+    // Excludes the user's own services in the query itself (they may also be
+    // an artisan and can't book themselves — see the guard in confirmOrder),
+    // so they don't eat into the top-10 results.
+    const matchingServices = await this.searchMatchingServices(
+      serviceRequired,
+      [deviceType, deviceBrand],
+      clientId,
+    );
 
     return { draftOrderId: draftOrder.id, matchingServices };
   }
 
-  // Search for services that match the required service
-  async searchMatchingServices(serviceRequired: string): Promise<any[]> {
-    //// This would typically call the service-management service to find //matching services
-    //// For simplicity, let's assume we have a local method to do this
-    //const allServices = await this.serviceRepository.getAllServices();
-    //return allServices.filter((service) =>
-    //  service.details.title
-    //    .toLowerCase()
-    //    .includes(serviceRequired.toLowerCase())
-    //);
+  // Finds the best active services for a repair request.
+  //  1. $text search on the "order_services_text" index (title, skillSet,
+  //     description): any word order, plural/singular ("repairs" = "repair"),
+  //     ranked by relevance, done inside MongoDB with a limit.
+  //  2. If nothing matches, fall back to word-prefix regex
+  //     ("plumber" -> /\bplumb/ matches "Plumbing").
+  // deviceTerms (device type/brand) help ranking: an "iPhone screen" service
+  // scores above a generic "screen" one.
+  async searchMatchingServices(
+    serviceRequired: string,
+    deviceTerms: string[] = [],
+    excludeArtisanId?: string,
+    // createDraftOrder shows the top 10; job requests (JobRequestService)
+    // need a wider pool of candidate artisans, so they pass a bigger limit.
+    limit = 10,
+    // Job requests: only services offered in that mode ("Where you fix it").
+    // Services synced before serviceModes existed (null) still match.
+    serviceMode?: "WORKSHOP_DROP_OFF" | "HOME_VISIT",
+  ): Promise<any[]> {
+    const LIMIT = limit;
+    const searchText = [serviceRequired, ...deviceTerms]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
+    if (!searchText) return [];
 
-    // Search services where skillSet contains keywords from serviceRequired
-    const keywords = serviceRequired.toLowerCase().split(" ");
+    const base: any = { isActive: true };
+    if (excludeArtisanId) base.artisanId = { $ne: excludeArtisanId };
+    if (serviceMode) base.serviceModes = { $in: [serviceMode, null] };
 
-    /*
-    // MongoDB query example
-    const services = await (this.serviceRepository as any).findWithQuery({
-      isActive: true,
-      $or: [
-        // Match against skillSet array
-        { skillSet: { $in: keywords.map((k) => new RegExp(k, "i")) } },
-        // Match against title
-        { title: { $regex: serviceRequired, $options: "i" } },
-        // Match against description
-        { description: { $regex: serviceRequired, $options: "i" } },
-      ],
-    });
-*/
-    // Direct MongoDB query - properly structured
-    const services = await ServiceModel.find({
-      isActive: true,
-      $or: [
-        { skillSet: { $in: keywords.map((k) => new RegExp(k, "i")) } },
-        { title: { $regex: serviceRequired, $options: "i" } },
-        { description: { $regex: serviceRequired, $options: "i" } },
-      ],
-    }).lean();
-    // Sort by relevance (services with more matching keywords first)
-    const servicesWithScore = services.map((service: any) => {
-      let score = 0;
-      const serviceText = [
-        service.title,
-        service.description,
-        ...service.skillSet,
-      ]
-        .join(" ")
-        .toLowerCase();
+    let services: any[] = [];
+    try {
+      services = await ServiceModel.find(
+        { ...base, $text: { $search: searchText } },
+        { score: { $meta: "textScore" } },
+      )
+        .sort({ score: { $meta: "textScore" }, rating: -1 } as any)
+        .limit(LIMIT)
+        .lean();
+    } catch (error: any) {
+      // e.g. text index not built yet — the fallback below still works
+      console.error("Service text search failed:", error.message);
+    }
 
-      keywords.forEach((keyword) => {
-        if (serviceText.includes(keyword)) score++;
-      });
+    if (!services.length) {
+      const prefixes = searchText
+        .toLowerCase()
+        .split(" ")
+        .filter((w) => w.length >= 3)
+        .map((w) => new RegExp(`\\b${this.escapeRegex(w.slice(0, 5))}`, "i"));
 
-      return { ...service, id: service._id, relevanceScore: score }; // Use toJSON() if it's a Mongoose document
-    });
+      if (prefixes.length) {
+        services = await ServiceModel.find({
+          ...base,
+          $or: ["title", "skillSet", "description"].flatMap((field) =>
+            prefixes.map((rx) => ({ [field]: rx })),
+          ),
+        })
+          .sort({ rating: -1 })
+          .limit(LIMIT)
+          .lean();
+      }
+    }
 
-    // Sort by score descending, then by rating
-    return servicesWithScore
-      .sort((a: any, b: any) => {
-        if (b.relevanceScore !== a.relevanceScore) {
-          return b.relevanceScore - a.relevanceScore;
-        }
-        // return b.rating - a.rating;
-        return (b.rating || 0) - (a.rating || 0);
-      })
-      .slice(0, 10); // Return top 10 matches
+    return services.map(({ score, ...service }: any) => ({
+      ...service,
+      id: service._id,
+      relevanceScore: score ?? 0,
+    }));
+  }
+
+  // Escapes regex special characters in user input ("c++" -> "c\+\+")
+  private escapeRegex(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
   async confirmOrder(
@@ -631,6 +741,13 @@ export class OrderService {
 
     // Get selected service details
     const service = await getServiceById(selectedServiceId);
+
+    // Same guard as createOrder: no booking your own service
+    if (service.artisanId === clientId) {
+      throw new BadRequestError("You cannot book your own service");
+    }
+    assertDirectlyBookable(service);
+
     const client = await getClientById(clientId);
 
     console.log("service in confirmOrder:", service);
@@ -657,6 +774,7 @@ export class OrderService {
       client.id,
       savedOrder.id,
       savedOrder.price,
+      { artisanId: savedOrder.artisanId, title: orderTitle(savedOrder) },
     );
 
     // Delete draft order after confirmation
@@ -863,7 +981,7 @@ export class OrderService {
 
     return Promise.all(
       artisans.map(async (artisan) => {
-        const artisanInfo = await getUserById(artisan.artisanId);
+        const artisanInfo = await getUserById(artisan.artisanId, "ARTISAN");
         console.log("artisan:", artisanInfo);
         const validServiceIds = (artisan.services || []).filter(
           (id: string) => id && id !== "undefined",

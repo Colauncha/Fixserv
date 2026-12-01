@@ -1,17 +1,25 @@
 import { BadRequestError } from "@fixserv-colauncha/shared";
-import { Certificate, CertificateStatus } from "./certificate";
+import { Certificate, CertificateStatus, DocumentKind } from "./certificate";
 
 export class Certificates {
   private readonly _certificates: Certificate[];
+  // 10 skill certificates; ID + workshop photos/proof come on top of that
   private static readonly MAX_CERTIFICATES = 10;
+  private static readonly MAX_DOCUMENTS = 20;
 
   constructor(certificates: Certificate[] = []) {
-    if (certificates.length > Certificates.MAX_CERTIFICATES) {
-      throw new Error(
-        `Maximum ${Certificates.MAX_CERTIFICATES} certificates allowed`,
-      );
+    if (certificates.length > Certificates.MAX_DOCUMENTS) {
+      throw new Error(`Maximum ${Certificates.MAX_DOCUMENTS} documents allowed`);
     }
     this._certificates = certificates;
+  }
+
+  private static skillCount(list: Certificate[]): number {
+    return list.filter((c) => c.kind === DocumentKind.SKILL).length;
+  }
+
+  ofKind(kind: DocumentKind): Certificate[] {
+    return this._certificates.filter((c) => c.kind === kind);
   }
 
   get certificates(): Certificate[] {
@@ -43,10 +51,16 @@ export class Certificates {
   }
 
   addCertificate(certificate: Certificate): Certificates {
-    if (this._certificates.length >= Certificates.MAX_CERTIFICATES) {
-      throw new Error(
+    if (
+      certificate.kind === DocumentKind.SKILL &&
+      Certificates.skillCount(this._certificates) >= Certificates.MAX_CERTIFICATES
+    ) {
+      throw new BadRequestError(
         `Cannot add more than ${Certificates.MAX_CERTIFICATES} certificates`,
       );
+    }
+    if (this._certificates.length >= Certificates.MAX_DOCUMENTS) {
+      throw new BadRequestError(`Cannot add more than ${Certificates.MAX_DOCUMENTS} documents`);
     }
 
     // Check for duplicate certificate IDs
