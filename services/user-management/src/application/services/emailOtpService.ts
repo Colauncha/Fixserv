@@ -43,9 +43,9 @@ export class EmailOtpService {
     await client.del(attemptsKey(email));
     await client.set(cooldownKey(email), "1", { EX: RESEND_COOLDOWN_SECONDS });
 
-    if (process.env.NODE_ENV !== "production") {
-      console.log(`[dev] Verification code for ${email}: ${otp}`);
-    }
+    // if (process.env.NODE_ENV !== "production") {
+    //   console.log(`[dev] Verification code for ${email}: ${otp}`);
+    // }
 
     return { otp };
   }
