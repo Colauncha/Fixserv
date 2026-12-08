@@ -39,8 +39,10 @@ export class UserController {
 
       res.status(201).json({
         success: true,
+        // message:
+        //    "User registered successfully. Please check your email to //verify your account.",
         message:
-          "User registered successfully. Please check your email to verify your account.",
+          "User registered successfully. We've sent a 6-digit code to your email.",
         user: this.response.toJSON(user),
       });
     } catch (error: any) {
@@ -116,6 +118,46 @@ export class UserController {
       res.status(400).json({
         success: false,
         message: error.message || "Failed to register user waitlist",
+      });
+    }
+  }
+
+  // POST /api/users/verify-email-otp
+  async verifyEmailOtp(req: Request, res: Response): Promise<void> {
+    try {
+      const { email, otp } = req.body;
+
+      if (!email || otp === undefined || otp === null || otp === "") {
+        throw new BadRequestError("Email and code are required");
+      }
+
+      const result = await this.userService.verifyEmailOtp(email, String(otp));
+
+      res.status(200).json({ success: true, message: result.message });
+    } catch (error: any) {
+      res.status(400).json({
+        success: false,
+        message: error.message || "Email verification failed",
+      });
+    }
+  }
+
+  // POST /api/users/resend-verification-otp
+  async resendVerificationOtp(req: Request, res: Response): Promise<void> {
+    try {
+      const { email } = req.body;
+
+      if (!email || !email.trim()) {
+        throw new BadRequestError("Email is required");
+      }
+
+      const result = await this.userService.resendVerificationOtp(email);
+
+      res.status(200).json({ success: true, message: result.message });
+    } catch (error: any) {
+      res.status(400).json({
+        success: false,
+        message: error.message || "Failed to resend verification code",
       });
     }
   }

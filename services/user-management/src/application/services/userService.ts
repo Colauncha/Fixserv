@@ -19,6 +19,8 @@ import {
   publishActivity,
   EventAck,
   ACTIVITY_ACTIONS,
+  redis,
+  connectRedis,
 } from "@fixserv-colauncha/shared";
 
 import { EmailService } from "../../infrastructure/services/emailServiceImpls";
@@ -30,11 +32,13 @@ import {
 } from "../../domain/value-objects/trades";
 import { Certificates } from "../../domain/value-objects/certificates";
 import { NewsletterService } from "./newsletterService";
+import { EmailOtpService } from "./emailOtpService";
 
 export class UserService implements IUserService {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
   private pendingEvents = new Map<string, Promise<EventAck>>();
   private emailService = new EmailService();
+  private emailOtpService = new EmailOtpService();
   private tokenService = new JwtTokenService();
   private newsletterService = new NewsletterService(this.emailService);
   constructor(private userRepository: IUserRepository) {}
@@ -202,6 +206,7 @@ export class UserService implements IUserService {
         metadata: { email: user.email, fullName: user.fullName },
       });
 
+      /*
       // Generate and set verification token
       const verificationToken = this.tokenService.generateVerificationToken(
         user.id,
@@ -216,6 +221,23 @@ export class UserService implements IUserService {
         normalizedEmail,
         verificationToken,
       );
+      */
+
+      // Issue a 6-digit code and email it. A failure here must not fail the
+      // registration (the user is already saved) — they can request a resend.
+      try {
+        const { otp } = await this.emailOtpService.issue(normalizedEmail);
+        await this.emailService.sendVerificationOtpEmail(
+          normalizedEmail,
+          user.fullName,
+          otp,
+        );
+      } catch (otpError: any) {
+        console.error(
+          `Failed to send verification code to ${normalizedEmail}:`,
+          otpError.message,
+        );
+      }
 
       await this.newsletterService.autoSubscribeUser({
         email: normalizedEmail,
@@ -605,6 +627,69 @@ export class UserService implements IUserService {
         this.pendingEvents.delete(event.id);
       });
       throw new BadRequestError(`User registration failed: ${err.message}`);
+    }
+  }
+  async verifyEmailOtp(
+    email: string,
+    otp: string,
+  ): Promise<{ message: string }> {
+    const normalizedEmail = email.toLowerCase().trim();
+
+    if (!/^\d{6}$/.test(otp)) {
+      throw new BadRequestError("Code must be exactly 6 digits");
+    }
+
+    const user = await this.userRepository.findByEmail(normalizedEmail);
+    if (!user) {
+      // Same message as a wrong code, so this endpoint doesn't reveal which emails exist
+      throw new BadRequestError("Invalid code or email");
+    }
+
+    if (user.isEmailVerified) {
+      return { message: "Email is already verified" };
+    }
+
+    await this.emailOtpService.verify(normalizedEmail, otp);
+
+    user.markEmailAsVerified();
+    await this.userRepository.save(user);
+
+    // Drop cached copies so the verified state shows up immediately
+    await this.invalidateUserCaches(user.id, normalizedEmail);
+
+    return { message: "Email verified successfully" };
+  }
+
+  async resendVerificationOtp(email: string): Promise<{ message: string }> {
+    const normalizedEmail = email.toLowerCase().trim();
+    // Same response whether or not the email exists, is verified, or is cooling down
+    const genericMessage =
+      "If this email is registered and not yet verified, a new code has been sent.";
+
+    const user = await this.userRepository.findByEmail(normalizedEmail);
+    if (!user || user.isEmailVerified) return { message: genericMessage };
+
+    if ((await this.emailOtpService.cooldownRemaining(normalizedEmail)) > 0) {
+      return { message: genericMessage };
+    }
+
+    const { otp } = await this.emailOtpService.issue(normalizedEmail);
+    await this.emailService.sendVerificationOtpEmail(
+      normalizedEmail,
+      user.fullName,
+      otp,
+    );
+
+    return { message: genericMessage };
+  }
+
+  private async invalidateUserCaches(userId: string, email: string) {
+    try {
+      await connectRedis();
+      if (!redis) return;
+      await redis.del([`user:${userId}`, `user:email:${email}`]);
+    } catch (error: any) {
+      console.error("Failed to invalidate user cache:", error.message);
     }
   }
 }

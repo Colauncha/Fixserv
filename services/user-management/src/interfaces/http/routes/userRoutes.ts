@@ -15,7 +15,7 @@ router.post("/register", userController.register.bind(userController));
 
 router.post(
   "/register-waitlist",
-  userController.registerUserWaitlist.bind(userController)
+  userController.registerUserWaitlist.bind(userController),
 );
 
 // Email verification route
@@ -26,7 +26,16 @@ router.post(
   "/resend-verification",
   [body("email").isEmail().withMessage("Please provide a valid email")],
   validate.validateRequest,
-  userController.resendVerificationEmail.bind(userController)
+  userController.resendVerificationEmail.bind(userController),
+);
+
+router.post(
+  "/verify-email-otp",
+  userController.verifyEmailOtp.bind(userController),
+);
+router.post(
+  "/resend-verification-otp",
+  userController.resendVerificationOtp.bind(userController),
 );
 
 export { router as userRouter };
