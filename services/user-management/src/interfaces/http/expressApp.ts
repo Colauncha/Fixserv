@@ -17,6 +17,8 @@ import { categoryRouter } from "./routes/categoryRoutes";
 import { certificateRouter } from "./routes/certificateRoute";
 import { newsletterRouter } from "./routes/newsletterRoutes";
 import { referralRouter } from "./routes/referralRoutes";
+import swaggerUi from "swagger-ui-express";
+import { swaggerSpec, DOCS_BASE } from "./swagger";
 import expressListEndpoints from "express-list-endpoints";
 // import { trackActivity } from "../middlewares/trackActivity";
 
@@ -90,6 +92,16 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
   next(err);
 });
+
+app.get(`${DOCS_BASE}.json`, (_req, res) => res.json(swaggerSpec));
+app.use(
+  DOCS_BASE,
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerSpec, {
+    customSiteTitle: "Fixserv API: User Management",
+    swaggerOptions: { persistAuthorization: true }, // keeps the token after refresh
+  }),
+);
 
 app.all("*", async () => {
   throw new NotFoundError();

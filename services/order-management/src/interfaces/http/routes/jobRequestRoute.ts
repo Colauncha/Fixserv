@@ -71,9 +71,19 @@ router.post(
   controller.create.bind(controller),
 );
 
-router.get("/mine", auth.protect, requireRole("CLIENT"), controller.listMine.bind(controller));
+router.get(
+  "/mine",
+  auth.protect,
+  requireRole("CLIENT"),
+  controller.listMine.bind(controller),
+);
 
-router.get("/mine/:id", auth.protect, requireRole("CLIENT"), controller.getMine.bind(controller));
+router.get(
+  "/mine/:id",
+  auth.protect,
+  requireRole("CLIENT"),
+  controller.getMine.bind(controller),
+);
 
 router.post(
   "/:id/quotes/:artisanId/accept",
@@ -89,7 +99,12 @@ router.post(
   controller.rejectQuote.bind(controller),
 );
 
-router.post("/:id/cancel", auth.protect, requireRole("CLIENT"), controller.cancel.bind(controller));
+router.post(
+  "/:id/cancel",
+  auth.protect,
+  requireRole("CLIENT"),
+  controller.cancel.bind(controller),
+);
 
 // ===================== ARTISAN =====================
 

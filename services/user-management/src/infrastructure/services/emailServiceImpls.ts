@@ -295,6 +295,60 @@ export class EmailService implements IEmailService {
       },
     });
   }
+
+  async sendVerificationOtpEmail(
+    email: string,
+    fullName: string,
+    otp: string,
+  ): Promise<void> {
+    try {
+      await transporter.sendMail({
+        from: `"FixServ" <${process.env.MAIL_USERNAME}>`,
+        to: email,
+        subject: `${otp} is your FixServ verification code`,
+        text: `Hi ${fullName}, your FixServ verification code is ${otp}. It expires in 10 minutes. If you didn't create a FixServ account, ignore this email.`,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <div style="text-align: center; margin-bottom: 30px;">
+              <h1 style="color: #007bff; margin: 0;">FixServ</h1>
+            </div>
+
+            <h2 style="color: #333; text-align: center;">Verify your email</h2>
+            <p style="font-size: 16px; line-height: 1.6;">
+              Hi ${fullName}, enter this code in the app or on the website to verify your account:
+            </p>
+
+            <div style="text-align: center; margin: 32px 0;">
+              <span style="display: inline-block; background: #f1f5f9; border-radius: 8px;
+                           padding: 16px 28px; font-size: 34px; font-weight: bold;
+                           letter-spacing: 10px; font-family: 'Courier New', monospace; color: #111;">
+                ${otp}
+              </span>
+            </div>
+
+            <p style="font-size: 14px; color: #666; text-align: center;">
+              This code expires in 10 minutes.
+            </p>
+
+            <div style="border-top: 1px solid #eee; padding-top: 20px; margin-top: 40px;">
+              <p style="color: #999; font-size: 12px; text-align: center;">
+                If you didn't create a FixServ account, you can ignore this email.<br>
+                Never share this code with anyone.
+              </p>
+            </div>
+          </div>
+        `,
+      });
+
+      console.log(`✅ Verification code email sent to: ${email}`);
+    } catch (error: any) {
+      console.error(
+        "❌ Failed to send verification code email:",
+        error.message,
+      );
+      throw new BadRequestError("Failed to send verification email");
+    }
+  }
 }
 
 /*
