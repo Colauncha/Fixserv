@@ -13,7 +13,10 @@ import {
 import { AuthService } from "../../application/services/authService";
 import { JwtTokenService } from "../../infrastructure/services/jwtTokenService";
 import { EmailService } from "../../infrastructure/services/emailServiceImpls";
-import { CertificateType, DocumentKind } from "../../domain/value-objects/certificate";
+import {
+  CertificateType,
+  DocumentKind,
+} from "../../domain/value-objects/certificate";
 import {
   buildDocumentMeta,
   parseDocumentKind,
@@ -377,7 +380,11 @@ async function uploadVerificationDocument(
   // Validate everything before uploading anything
   const pin = await WorkshopService.getPin(artisanId);
   const { name, meta } = buildDocumentMeta(kind, req.body, file, pin);
-  const replaces = await WorkshopService.documentsReplacedBy(artisanId, kind, meta);
+  const replaces = await WorkshopService.documentsReplacedBy(
+    artisanId,
+    kind,
+    meta,
+  );
 
   const fileUrl = await uploadToCloudinary(file, {
     folder: UPLOAD_FOLDERS[kind],
@@ -452,7 +459,6 @@ export const deleteCertificate = async (req: Request, res: Response) => {
 
 /**
  * Get artisan's certificates
- * GET /api/artisan/:id/certificates
  */
 export const getArtisanCertificates = async (req: Request, res: Response) => {
   const artisanId = req.params.id;
@@ -473,7 +479,9 @@ export const getArtisanCertificates = async (req: Request, res: Response) => {
 
     // Convert to JSON format
     const certificatesJSON = certificates.map((cert) => cert.toJSON());
-    const owner = isOwnerOrAdmin ? await WorkshopService.getForOwner(artisanId) : null;
+    const owner = isOwnerOrAdmin
+      ? await WorkshopService.getForOwner(artisanId)
+      : null;
 
     // Count by status
     const pendingCount = certificatesJSON.filter(
@@ -495,7 +503,10 @@ export const getArtisanCertificates = async (req: Request, res: Response) => {
       rejectedCount,
       certificates: certificatesJSON,
       // "Verification" screen (owner/admin only)
-      ...(owner && { verification: owner.verification, workshop: owner.workshop }),
+      ...(owner && {
+        verification: owner.verification,
+        workshop: owner.workshop,
+      }),
     });
   } catch (error: any) {
     console.error("Error fetching certificates:", error);
@@ -661,25 +672,27 @@ export const getPendingCertificates = async (req: Request, res: Response) => {
     );
 
     // Extract pending certificates from each artisan
-    const artisansWithCertificates = result.artisans.map((artisan) => {
-      const artisanJSON = artisan.toJSON();
-      const pendingCertificates = (artisanJSON.certificates || []).filter(
-        (cert: any) =>
-          cert.status === "PENDING" &&
-          (!kindFilter || (cert.kind ?? "SKILL") === kindFilter),
-      );
+    const artisansWithCertificates = result.artisans
+      .map((artisan) => {
+        const artisanJSON = artisan.toJSON();
+        const pendingCertificates = (artisanJSON.certificates || []).filter(
+          (cert: any) =>
+            cert.status === "PENDING" &&
+            (!kindFilter || (cert.kind ?? "SKILL") === kindFilter),
+        );
 
-      return {
-        artisanId: artisan.id,
-        artisanName: artisan.fullName, // compare with the ID / proof of address
-        artisanEmail: artisan.email,
-        businessName: (artisan as any).businessName,
-        location: (artisan as any).location,
-        // exact address + pin, to check the photos (meta.distanceM) and proof of address
-        workshop: artisan.workshop ?? null,
-        pendingCertificates,
-      };
-    }).filter((a) => a.pendingCertificates.length > 0);
+        return {
+          artisanId: artisan.id,
+          artisanName: artisan.fullName, // compare with the ID / proof of address
+          artisanEmail: artisan.email,
+          businessName: (artisan as any).businessName,
+          location: (artisan as any).location,
+          // exact address + pin, to check the photos (meta.distanceM) and proof of address
+          workshop: artisan.workshop ?? null,
+          pendingCertificates,
+        };
+      })
+      .filter((a) => a.pendingCertificates.length > 0);
 
     res.status(200).json({
       success: true,

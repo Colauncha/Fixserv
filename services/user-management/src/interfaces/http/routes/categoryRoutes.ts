@@ -35,7 +35,24 @@ router.get(
 );
 
 // Get artisans by category
-// Example: GET /api/artisans/category/PHONES?page=1&limit=10&location=Lagos
+// Example: GET /api/category/artisans/category/PHONES?page=1&limit=10&location=Lagos
+/**
+ * @openapi
+ * /api/category/artisans/category/{category}:
+ *   get:
+ *     summary: Get artisans by category
+ *     description: Returns a list of artisans associated with the specified category.
+ *     tags: [Artisans]
+ *     parameters:
+ *       - name: category
+ *         in: path
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: A list of artisans in the specified category.
+ */
 router.get(
   "/artisans/category/:category",
   categoryController.getArtisansByCategory.bind(categoryController),
@@ -52,8 +69,35 @@ router.post(
 /**
  * Trades — the fixed list + the artisan's own ("Your trade", "+ Add a trade")
  */
+/**
+ * @openapi
+ * /api/category/trades:
+ *   get:
+ *   summary: Get all trades (categories) in the system
+ *   description: Returns a list of all trades (categories) available in the system.
+ *   tags: [Trades]
+ *  responses:
+ *    200:
+ *    description: A list of all trades (categories).
+ *
+ */
 router.get("/trades", tradeController.listAll.bind(tradeController));
 
+/**
+ * @openapi
+ * /api/category/my-trades:
+ *   get:
+ *     summary: Get the authenticated artisan's trades
+ *     description: Returns a list of trades (categories) associated with the authenticated artisan.
+ *     tags: [Trades]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: A list of the artisan's trades.
+ *       401:
+ *         description: Unauthorized.
+ */
 router.get(
   "/my-trades",
   authMiddleware.protect,
@@ -61,6 +105,31 @@ router.get(
   tradeController.listMine.bind(tradeController),
 );
 
+/**
+ * @openapi
+ * /api/category/my-trades:
+ *   post:
+ *     summary: Add a trade to the artisan's profile
+ *    description: Allows an authenticated artisan to add a trade(Category) to their profile.
+ *    tags: [Trades]
+ *   security:
+ *    - bearerAuth: []
+ *  requestBody:
+ *    content:
+ *      application/json:
+ *        schema:
+ *          type: object
+ *          properties:
+ *            trade:{ type: string, example: PHONES }
+ *            otherTrade: { type: string, example: "Other trade name" }
+ *
+ *
+ * responses:
+ *   200:
+ *     description: Trade added successfully.
+ *  400:
+ *   description: Invalid request parameters or trade already exists.
+ */
 router.post(
   "/my-trades",
   authMiddleware.protect,

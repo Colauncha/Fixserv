@@ -64,6 +64,45 @@ router.get("/health", (req: Request, res: Response) => {
   });
 });
 */
+
+/**
+ * @openapi
+ * /api/admin/login:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Log in
+ *     description: Returns the user and a JWT. Send the token as a Bearer token on protected routes.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [email, password]
+ *             properties:
+ *               email: { type: string, format: email, example: otp.tester@example.com }
+ *               password: { type: string, example: Test1234! }
+ *     responses:
+ *       200:
+ *         description: Logged in
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     response: { type: object, description: The user profile }
+ *                     BearerToken: { type: string }
+ *       400:
+ *         description: Invalid credentials or validation error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       403:
+ *         description: Email not verified. The body has code EMAIL_NOT_VERIFIED.
+ */
 router.post(
   "/login",
   [
@@ -76,6 +115,38 @@ router.post(
 
 // ── Multi-role (one email + one wallet, CLIENT ⇄ ARTISAN) ──
 // Create the other profile, e.g. client → "Become an artisan"
+
+/**
+ * @openapi
+ * /api/admin/add-role:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Add the other profile to this account
+ *     description: Creates a client or artisan profile on the same email and wallet. To act as the new profile, call switch-role.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [role]
+ *             properties:
+ *               role: { type: string, enum: [CLIENT, ARTISAN], example: ARTISAN }
+ *     responses:
+ *       200:
+ *         description: Profile created
+ *       400:
+ *         description: Invalid role or request
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         description: Missing or invalid token
+ *       403:
+ *         description: Account suspended (code ACCOUNT_SUSPENDED)
+ */
 router.post(
   "/add-role",
   authMiddleware.protect,
@@ -87,6 +158,36 @@ router.post(
 );
 
 // Switch to a profile the user already has → returns a new token
+
+/**
+ * @openapi
+ * /api/admin/switch-role:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Switch to a profile the user already has
+ *     description: Returns a new token for the selected role. Use that token from now on.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [role]
+ *             properties:
+ *               role: { type: string, enum: [CLIENT, ARTISAN], example: CLIENT }
+ *     responses:
+ *       200:
+ *         description: Switched, new token returned
+ *       400:
+ *         description: Invalid role or the user has no profile for it
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         description: Missing or invalid token
+ */
 router.post(
   "/switch-role",
   authMiddleware.protect,
@@ -132,6 +233,38 @@ router.get(
   },
 );
 
+/**
+ * @openapi
+ * /api/admin/forgot-password:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Request a password reset email
+ *     description: Always returns 200 with the same message, whether or not the email has an account.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [email]
+ *             properties:
+ *               email: { type: string, format: email, example: otp.tester@example.com }
+ *     responses:
+ *       200:
+ *         description: Request accepted
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 message: { type: string, example: If there is an account for that Email a reset link has been sent. }
+ *       400:
+ *         description: Email missing
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ */
 router.post(
   "/forgot-password",
   authController.forgotPassword.bind(authController),
@@ -151,6 +284,42 @@ router.get(
   authController.showResetPasswordForm.bind(authController),
 );
 
+/**
+ * @openapi
+ * /api/admin/reset-password:
+ *   patch:
+ *     tags: [Auth]
+ *     summary: Set a new password using the emailed token
+ *     parameters:
+ *       - in: query
+ *         name: token
+ *         required: true
+ *         schema: { type: string }
+ *         description: Reset token from the email link
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [newPassword]
+ *             properties:
+ *               newPassword: { type: string, minLength: 6, example: NewPass1234! }
+ *     responses:
+ *       200:
+ *         description: Password reset
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message: { type: string, example: Password reset successful }
+ *       400:
+ *         description: Token invalid or expired, or password under 6 characters
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ */
 router.patch(
   "/reset-password",
   [
@@ -169,6 +338,62 @@ router.get(
   authController.findUserByEmail.bind(authController),
 );
 
+/**
+ * @openapi
+ * /api/admin/{id}:
+ *   patch:
+ *     tags: [Profile]
+ *     summary: Update my profile
+ *     description: |
+ *       The id must match the logged-in user. Send only the fields you want to change.
+ *       The first time the profile becomes complete, the user earns the profile completion bonus.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               fullName: { type: string }
+ *               phoneNumber: { type: string }
+ *               deliveryAddress:
+ *                 type: object
+ *                 description: CLIENT only
+ *                 properties:
+ *                   street: { type: string }
+ *                   city: { type: string }
+ *                   state: { type: string }
+ *                   postalCode: { type: string }
+ *                   country: { type: string }
+ *               servicePreferences: { type: array, items: { type: string }, description: CLIENT only }
+ *               businessName: { type: string, description: ARTISAN only }
+ *               location: { type: string, description: ARTISAN only }
+ *               skillSet: { type: array, items: { type: string }, description: ARTISAN only }
+ *               categories: { type: array, items: { type: string }, description: ARTISAN only }
+ *               businessHours:
+ *                 type: object
+ *                 description: ARTISAN only. Keys are monday to sunday. Any day can be closed.
+ *                 example:
+ *                   monday: { open: "09:00", close: "17:00" }
+ *                   saturday: { open: closed, close: closed }
+ *     responses:
+ *       200:
+ *         description: The updated user
+ *       400:
+ *         description: Not your account, or validation error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         description: Missing or invalid token
+ */
 router.patch(
   "/:id",
   authMiddleware.protect,
@@ -205,6 +430,55 @@ router.post(
 );
 
 // ---- Artisan GPS location (for "artisans within 10km" job requests) ----
+
+/**
+ * @openapi
+ * /api/admin/artisan/location:
+ *   patch:
+ *     tags: [Artisan]
+ *     summary: Update live location or workshop details
+ *     description: |
+ *       What you send decides what happens:
+ *       - latitude and longitude (optional area): update live location.
+ *       - latitude, longitude and workshop: step 1 of Verify your workshop.
+ *       - submitWorkshop true: step 4, Check and submit.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               latitude: { type: number, minimum: -90, maximum: 90, example: 6.5244 }
+ *               longitude: { type: number, minimum: -180, maximum: 180, example: 3.3792 }
+ *               area: { type: string, maxLength: 100, example: Ikeja }
+ *               workshop: { type: object, description: Workshop details }
+ *               submitWorkshop: { type: boolean, example: true }
+ *     responses:
+ *       200:
+ *         description: Saved
+ *       400:
+ *         description: Validation error
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ *       401:
+ *         description: Missing or invalid token
+ *       403:
+ *         description: Not an artisan, or account suspended
+ *   get:
+ *     tags: [Artisan]
+ *     summary: Get my saved location
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: The artisan's saved location
+ *       401:
+ *         description: Missing or invalid token
+ */
 router.patch(
   "/artisan/location",
   authMiddleware.protect,
@@ -224,6 +498,20 @@ router.patch(
   artisanLocationController.updateMyLocation.bind(artisanLocationController),
 );
 
+/**
+ * @openapi
+ * /api/admin/artisan/location:
+ *   get:
+ *     tags: [Artisan]
+ *     summary: Get my saved location(Geo-Location)
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: The artisan's saved location
+ *       401:
+ *         description: Missing or invalid token
+ */
 router.get(
   "/artisan/location",
   authMiddleware.protect,
