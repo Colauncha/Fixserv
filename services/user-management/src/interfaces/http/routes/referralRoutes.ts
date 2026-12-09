@@ -39,6 +39,24 @@ referralRouter.get(
 );
 
 // Authenticated — get SVG version (for download)
+/**
+ * @openapi
+ * /api/referral/qr/svg:
+ *   get:
+ *     tags: [Referral]
+ *     summary: Get my referral QR code (SVG version)
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: SVG QR code and referral link
+ *         content:
+ *           image/svg+xml:
+ *             schema:
+ *               type: string
+ *       401:
+ *         description: Missing or invalid token
+ */
 referralRouter.get(
   "/qr/svg",
   authMiddleware.protect,
@@ -46,4 +64,23 @@ referralRouter.get(
 );
 
 // Public — validate a scanned referral code before signup
+/**
+ * @openapi
+ * /api/referral/validate/{code}:
+ *   get:
+ *     tags: [Referral]
+ *     summary: Validate a referral code
+ *     description: Validates a referral code before user signup.
+ *     parameters:
+ *       - name: code
+ *         in: path
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Valid referral code
+ *       400:
+ *         description: Invalid referral code
+ */
 referralRouter.get("/validate/:code", ReferralQrController.validateCode);
