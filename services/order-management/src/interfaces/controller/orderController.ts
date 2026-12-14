@@ -1,6 +1,9 @@
 import express, { Request, Response } from "express";
 import crypto from "crypto";
-import { OrderService } from "../../application/services/orderService";
+import {
+  OrderService,
+  assertOrderParty,
+} from "../../application/services/orderService";
 import { BadRequestError } from "@fixserv-colauncha/shared";
 import { PaystackClient } from "../../infrastructure/reuseableWrapper/paystackClient";
 import { OrderModel } from "../../infrastructure/persistence/models/orderModel";
@@ -49,14 +52,12 @@ export class OrderController {
     }
   }
 
+  // The order's client or artisan, or an admin
   async getAnOrder(req: Request, res: Response): Promise<void> {
-    try {
-      const { orderId } = req.params;
-      const order = await this.orderService.getOrder(orderId);
-      res.send(order);
-    } catch (error: any) {
-      throw new BadRequestError(error);
-    }
+    const order = await this.orderService.getOrder(req.params.orderId);
+    if (!order) throw new BadRequestError("Order not found");
+    assertOrderParty(order, req.currentUser!);
+    res.send(order);
   }
 
   deleteOrder = async (req: Request, res: Response): Promise<void> => {
@@ -131,16 +132,19 @@ export class OrderController {
   releasePayment = async (req: Request, res: Response): Promise<void> => {
     const { orderId } = req.params;
 
-    await this.orderService.releasePayment(orderId);
+    await this.orderService.releasePayment(orderId, req.currentUser!);
     res.status(200).json({ message: "Payment released to artisan" });
   };
 
   markDisputed = async (req: Request, res: Response): Promise<void> => {
     const { orderId } = req.params;
-    const { disputeId } = req.body;
+    const { disputeId, reason } = req.body ?? {};
 
-    await this.orderService.markAsDisputed(orderId, disputeId);
-    res.status(200).json({ message: "Order marked as disputed" });
+    const result = await this.orderService.markAsDisputed(orderId, req.currentUser!, {
+      disputeId,
+      reason,
+    });
+    res.status(200).json({ message: "Order marked as disputed", orderId, ...result });
   };
 
   initiatePayment = async (req: Request, res: Response): Promise<void> => {
@@ -148,6 +152,7 @@ export class OrderController {
 
     const order = await this.orderService.getOrder(orderId);
     if (!order) throw new BadRequestError("Order not found");
+    assertOrderParty(order, req.currentUser!, ["CLIENT"]);
 
     const reference: string = await this.orderService.initiatePayment(orderId);
     const result = await PaystackClient.initializeTransaction({

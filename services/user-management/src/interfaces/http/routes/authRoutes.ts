@@ -401,8 +401,10 @@ router.patch(
   authController.updateUser.bind(authController),
 );
 
+// review-and-feedback recalculates ratings: our services only (x-internal-key)
 router.patch(
   "/artisan/:artisanId/rating",
+  requireInternalKey,
   authController.updateArtisanRating.bind(authController),
 );
 

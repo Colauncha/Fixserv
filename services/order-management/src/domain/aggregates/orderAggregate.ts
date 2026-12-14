@@ -70,9 +70,8 @@ export class OrderAggregate {
     this.order.updateEscrowStatus("RELEASED");
   }
 
-  markDisputed(disputeId: string) {
-    this.order.disputeId = disputeId;
-    this.order.updateEscrowStatus("DISPUTED");
+  markDisputed(disputeId: string, raisedBy: string, reason?: string) {
+    this.order.markDisputed(disputeId, raisedBy, reason);
   }
 
   completeOrder() {

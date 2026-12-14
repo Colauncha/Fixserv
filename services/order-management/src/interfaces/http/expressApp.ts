@@ -14,6 +14,8 @@ import { baseOrderRouter } from "./routes/baseOrderRoute";
 import { jobRequestRouter } from "./routes/jobRequestRoute";
 import { chatRouter } from "./routes/chatRoute";
 import rootRouter from "./routes/rootRoutes";
+import swaggerUi from "swagger-ui-express";
+import { swaggerSpec, DOCS_BASE } from "./swagger";
 
 const app = express();
 
@@ -49,6 +51,18 @@ app.use(morgan("dev"));
 // };
 
 app.use("/order", rootRouter);
+// API docs: /api/orders/docs (UI) and /api/orders/docs.json (spec).
+// Mounted before the order routers so no route can swallow /docs.
+app.get(`${DOCS_BASE}.json`, (_req, res) => res.json(swaggerSpec));
+app.use(
+  DOCS_BASE,
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerSpec, {
+    customSiteTitle: "Fixserv API: Orders",
+    swaggerOptions: { persistAuthorization: true }, // keeps the token after refresh
+  }),
+);
+
 // Must come BEFORE /api/orders so "/requests/..." isn't taken as an :orderId
 app.use("/api/orders/requests", jobRequestRouter);
 app.use("/api/orders/chats", chatRouter);

@@ -1,16 +1,10 @@
 import crypto from "crypto";
+import { internalServiceKey } from "../../infrastructure/clients/internalKey";
 import { NextFunction, Request, Response } from "express";
 import { NotAuthorizeError } from "@fixserv-colauncha/shared";
 import { ClientModel } from "../../infrastructure/persistence/models/client";
 import { ArtisanModel } from "../../infrastructure/persistence/models/artisan";
 
-// Same formula as wallet-service accessGuards.ts / order-management internalKey.ts
-function internalServiceKey(): string {
-  return crypto
-    .createHash("sha256")
-    .update(`${process.env.JWT_KEY}:fixserv-internal`)
-    .digest("hex");
-}
 
 // Only our own services (wallet-service) may call these — the routes are
 // reachable through the ingress at /api/admin/internal/...

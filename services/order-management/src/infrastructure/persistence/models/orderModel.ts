@@ -66,7 +66,7 @@ const OrderSchema = new mongoose.Schema(
     completeddAt: {
       type: Date,
     },
-    disputedId: {
+    disputeId: {
       type: String,
       default: null,
     },

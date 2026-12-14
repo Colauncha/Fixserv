@@ -1,5 +1,6 @@
 import express from "express";
-import { AuthMiddleware, requireRole } from "@fixserv-colauncha/shared";
+import { AuthMiddleware } from "@fixserv-colauncha/shared";
+import { requireRole } from "../middlewares/accessGuards";
 import { OfferedOrderController } from "../../controller/baseServiceController";
 import { OfferedOrder } from "../../../application/services/baseOrderService";
 import { BaseOrderRepositoryImpl } from "../../../infrastructure/persistence/baseOrderRepositoryImpl";
@@ -19,6 +20,6 @@ router.post(
   controller.createOrder
 );
 
-router.get("/get/:id", controller.getBaseOrder);
+router.get("/get/:id", authMiddleware.protect, controller.getBaseOrder);
 
 export { router as baseOrderRouter };

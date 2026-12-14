@@ -149,7 +149,7 @@ export class ServiceController {
       if (!serviceId) {
         throw new BadRequestError("Service ID is required");
       }
-      await this.serviceService.deleteService(serviceId, artisanId);
+      await this.serviceService.deleteService(serviceId, artisanId, req.currentUser!.role);
       res.status(204).send("Delete operation successfull");
     } catch (error: any) {
       if (error instanceof BadRequestError) {

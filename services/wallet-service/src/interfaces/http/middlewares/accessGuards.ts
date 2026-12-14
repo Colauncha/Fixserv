@@ -1,6 +1,19 @@
 import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
-import { AuthMiddleware, NotAuthorizeError } from "@fixserv-colauncha/shared";
+import { AuthMiddleware, CustomError, NotAuthorizeError } from "@fixserv-colauncha/shared";
+
+// Logged in, but this role/user may not use the route -> 403 (401 is only
+// for "no/invalid token or key", which makes the app send the user to login).
+export class ForbiddenError extends CustomError {
+  statusCode = 403;
+  constructor(message = "You don't have access to this") {
+    super(message);
+    Object.setPrototypeOf(this, ForbiddenError.prototype);
+  }
+  errorFormat() {
+    return [{ message: this.message }];
+  }
+}
 
 // =====================================================================
 // /api/wallet/* is public through the ingress, so endpoints that move
@@ -36,7 +49,7 @@ export function internalOrAdmin(req: Request, res: Response, next: NextFunction)
   if (hasInternalKey(req)) return next();
   auth.protect(req, res, (err?: any) => {
     if (err) return next(err);
-    if ((req as any).currentUser?.role !== "ADMIN") return next(new NotAuthorizeError());
+    if ((req as any).currentUser?.role !== "ADMIN") return next(new ForbiddenError());
     next();
   });
 }
@@ -49,7 +62,19 @@ export function selfOrAdmin(param = "userId") {
       if (err) return next(err);
       const user = (req as any).currentUser;
       if (user?.role === "ADMIN" || user?.id === req.params[param]) return next();
-      next(new NotAuthorizeError());
+      next(new ForbiddenError());
     });
+  };
+}
+
+// Run after auth.protect. Use THIS one, not requireRole from
+// @fixserv-colauncha/shared: that one (<= 1.0.33) sends a 403 but still
+// calls next(), so the handler runs anyway.
+export function requireRole(...roles: string[]) {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const role = (req as any).currentUser?.role;
+    if (!role) return next(new NotAuthorizeError());
+    if (!roles.includes(role)) return next(new ForbiddenError());
+    next();
   };
 }
