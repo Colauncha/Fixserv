@@ -53,6 +53,22 @@ function assertDirectlyBookable(service: any) {
   }
 }
 
+// Who is calling (from the token). role ADMIN may act on any order.
+export type OrderActor = { id: string; role: string };
+
+// Parties (and admins) only. Says "not found" so ids can't be probed.
+export function assertOrderParty(
+  order: { clientId: string; artisanId: string },
+  actor: OrderActor,
+  allowed: Array<"CLIENT" | "ARTISAN"> = ["CLIENT", "ARTISAN"],
+) {
+  if (actor.role === "ADMIN") return;
+  const ok =
+    (allowed.includes("CLIENT") && actor.role === "CLIENT" && order.clientId === actor.id) ||
+    (allowed.includes("ARTISAN") && actor.role === "ARTISAN" && order.artisanId === actor.id);
+  if (!ok) throw new BadRequestError("Order not found");
+}
+
 export class OrderService {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
 
@@ -202,10 +218,12 @@ export class OrderService {
     await this.orderRepository.update(aggregate.order);
   }
 
-  async releasePayment(orderId: string): Promise<void> {
+  // actor = the client confirming the job (or an admin). Left out by the
+  // 24-hour auto-release job, which runs inside the service.
+  async releasePayment(orderId: string, actor?: OrderActor): Promise<void> {
     const order = await this.orderRepository.findById(orderId);
-    console.log("order in release payment", order);
     if (!order) throw new BadRequestError("Order not found");
+    if (actor) assertOrderParty(order, actor, ["CLIENT"]);
 
     //const aggregate = new OrderAggregate(order);
     //aggregate.releasePayment();
@@ -281,14 +299,24 @@ export class OrderService {
     return released;
   }
 
-  async markAsDisputed(orderId: string, disputeId: string): Promise<void> {
+  // Client or artisan of the order (or an admin), after work has started.
+  // Stops the 24-hour auto-release; an admin resolves it.
+  async markAsDisputed(
+    orderId: string,
+    actor: OrderActor,
+    input: { disputeId?: string; reason?: string } = {},
+  ): Promise<{ disputeId: string }> {
     const order = await this.orderRepository.findById(orderId);
-    if (!order) throw new Error("Order not found");
+    if (!order) throw new BadRequestError("Order not found");
+    assertOrderParty(order, actor);
 
+    const disputeId = String(input.disputeId || uuidv4()).slice(0, 64);
+    const reason = input.reason ? String(input.reason).trim().slice(0, 500) : undefined;
     const aggregate = new OrderAggregate(order);
-    aggregate.markDisputed(disputeId);
+    aggregate.markDisputed(disputeId, actor.role, reason);
 
     await this.orderRepository.update(aggregate.order);
+    return { disputeId };
   }
 
   // New methods for artisan response

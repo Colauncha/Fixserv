@@ -199,23 +199,25 @@ router.post(
  * @openapi
  * /api/certificate/{artisanId}/certificates:
  *   get:
- *    summary: Get all certificates for a specific artisan
- *   description: |
- *     Allows an authenticated artisan or admin to retrieve all certificates
- *    associated with a specific artisan, including their verification status.
- *  tags: [Certificates]
- *  security:
- *    - bearerAuth: []
- *   parameters:
- *    - in: path
- *    name: artisanId
- *    required: true
- *   schema:
- *    type: string
- *  description: Unique identifier of the artisan whose certificates are being retrieved.
- *  responses:
- *    200:
- *    description: Successfully retrieved artisan
+ *     summary: Get all certificates for a specific artisan
+ *     description: |
+ *       Allows an authenticated artisan or admin to retrieve all certificates
+ *       associated with a specific artisan, including their verification status.
+ *     tags: [Certificates]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: artisanId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Unique identifier of the artisan whose certificates are being retrieved.
+ *     responses:
+ *       200:
+ *         description: Successfully retrieved the artisan's certificates.
+ *       401:
+ *         description: Authentication required or invalid authorization token.
  */
 router.get(
   "/:id/certificates",
@@ -232,31 +234,37 @@ router.get(
  * @openapi
  * /api/certificate/{artisanId}/certificates/{certificateId}:
  *   delete:
- *   summary: Delete a specific certificate for an artisan
- *  description: |
- *     Allows an authenticated artisan or admin to delete a specific certificate
- *    associated with a particular artisan.
- *  tags: [Certificates]
- *  security:
- *    - bearerAuth: []
- *   parameters:
- *    - in: path
- *    name: artisanId
- *    required: true
- *   schema:
- *    type: string
- *  description: Unique identifier of the artisan whose certificate is being deleted.
- *  responses:
- *    200:
- *    description: Certificate deleted successfully.
- *    400:
- *    description: Invalid request parameters or certificate not found.
- *    401:
- *    description: Authentication required or invalid authorization token.
- *    403:
- *    description: User is not authorized to delete this certificate.
- *    404:
- *    description: Certificate not found.
+ *     summary: Delete a specific certificate for an artisan
+ *     description: |
+ *       Allows an authenticated artisan or admin to delete a specific certificate
+ *       associated with a particular artisan.
+ *     tags: [Certificates]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: artisanId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Unique identifier of the artisan whose certificate is being deleted.
+ *       - in: path
+ *         name: certificateId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: The certificate to delete.
+ *     responses:
+ *       200:
+ *         description: Certificate deleted successfully.
+ *       400:
+ *         description: Invalid request parameters or certificate not found.
+ *       401:
+ *         description: Authentication required or invalid authorization token.
+ *       403:
+ *         description: User is not authorized to delete this certificate.
+ *       404:
+ *         description: Certificate not found.
  */
 router.delete(
   "/:id/certificates/:certificateId",
@@ -330,24 +338,31 @@ router.patch(
  * @openapi
  * /api/certificate/admin/certificates/pending:
  *   get:
- *    tags: [Certificates]
- *  summary: Get all artisans with pending certificates
- *  security:
- *  - bearerAuth: []
- * parameters:
- *   - name: page
- *     in: query
- *     required: false
- *     schema:
- *       type: integer
- *   - name: limit
- *     in: query
- *     required: false
- *     schema:
- *       type: integer
- * description: |
- *   Retrieve a list of all artisans who have pending certificates for review.
- *  Query parameters can be used for pagination (page and limit).
+ *     tags: [Certificates]
+ *     summary: Get all artisans with pending certificates
+ *     description: |
+ *       Retrieve a list of all artisans who have pending certificates for review.
+ *       Query parameters can be used for pagination (page and limit).
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - name: page
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: integer
+ *       - name: limit
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: integer
+ *     responses:
+ *       200:
+ *         description: Artisans with pending certificates.
+ *       401:
+ *         description: Authentication required or invalid authorization token.
+ *       403:
+ *         description: Admins only.
  */
 router.get(
   "/admin/certificates/pending",

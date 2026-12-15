@@ -1,4 +1,5 @@
 import axios from "axios";
+import { internalHeaders } from "./internalKey";
 
 export class OrderClient {
   private static baseUrl = process.env.ORDER_MANAGEMENT_URL;
@@ -13,7 +14,7 @@ export class OrderClient {
         `${this.baseUrl}/api/orders/internal/lifetime-spend/${userId}`,
         {
           timeout: 5000,
-          headers: { "X-Internal-Service": "true" },
+          headers: internalHeaders(), // order-management checks x-internal-key
         },
       );
       return response.data.data;
@@ -40,7 +41,7 @@ export class OrderClient {
         { userIds },
         {
           timeout: 10000,
-          headers: { "X-Internal-Service": "true" },
+          headers: internalHeaders(), // order-management checks x-internal-key
         },
       );
       return response.data.data;

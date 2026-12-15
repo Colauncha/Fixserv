@@ -109,6 +109,25 @@ export class Order {
     this.addStatusHistoryEntry("CANCELLED");
   }
 
+  // A party raises a dispute once work has started. DISPUTED orders are
+  // never auto-released; an admin resolves them (refund or release).
+  markDisputed(disputeId: string, raisedBy: string, reason?: string) {
+    if (this.status !== "IN_PROGRESS" && this.status !== "WORK_COMPLETED") {
+      throw new BadRequestError(
+        this.status === "DISPUTED"
+          ? "This order is already disputed"
+          : "A dispute can only be raised after work has started. Before that, cancel the order instead.",
+      );
+    }
+    this.status = "DISPUTED";
+    this.escrowStatus = "DISPUTED";
+    this.disputeId = disputeId;
+    this.addStatusHistoryEntry(
+      "DISPUTED",
+      `Raised by ${raisedBy.toLowerCase()}${reason ? `: ${reason}` : ""}`,
+    );
+  }
+
   updateEscrowStatus(status: EscrowStatus) {
     this.escrowStatus = status;
   }

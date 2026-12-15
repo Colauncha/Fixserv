@@ -333,14 +333,15 @@ export class ServiceService {
     return services;
   }
 
-  async deleteService(id: string, callerArtisanId: string): Promise<void> {
+  // The owning artisan, or an admin (callerRole "ADMIN")
+  async deleteService(id: string, callerArtisanId: string, callerRole?: string): Promise<void> {
     // const service = await this.serviceRepository.findById(id);
     const service = await serviceLoader.load(id);
     if (!service) {
       throw new BadRequestError("Service not found");
     }
 
-    if (service.artisanId !== callerArtisanId) {
+    if (service.artisanId !== callerArtisanId && callerRole !== "ADMIN") {
       throw new BadRequestError(
         "Only the artisan associated with this service,can delete it",
       );
@@ -354,7 +355,7 @@ export class ServiceService {
         "service_events",
         new ServiceDeletedEvent({
           serviceId: id,
-          artisanId: callerArtisanId,
+          artisanId: service.artisanId, // the owner, also when an admin deletes
         }),
       );
       console.log(`✅ ServiceDeletedEvent published: ${id}`);

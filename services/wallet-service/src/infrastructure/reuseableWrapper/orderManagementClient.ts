@@ -1,4 +1,5 @@
 import axios from "axios";
+import { internalServiceKey } from "../../interfaces/http/middlewares/accessGuards";
 
 export class OrderClient {
   private static baseUrl =
@@ -24,7 +25,8 @@ export class OrderClient {
         { orderIds },
         {
           timeout: 10000,
-          headers: { "X-Internal-Service": "true" },
+          // order-management checks x-internal-key
+          headers: { "X-Internal-Service": "true", "x-internal-key": internalServiceKey() },
         },
       );
 

@@ -1,4 +1,5 @@
 import axios, { AxiosInstance } from "axios";
+import { internalServiceKey } from "../../infrastructure/clients/internalKey";
 
 export function createAxiosClient(baseURL: string): AxiosInstance {
   const instance = axios.create({
@@ -6,6 +7,8 @@ export function createAxiosClient(baseURL: string): AxiosInstance {
     timeout: 8000,
     headers: {
       "X-Internal-Service": "true",
+      // proof for internal-only routes (rating updates in service- and user-management)
+      "x-internal-key": internalServiceKey(),
       "Content-Type": "application/json",
       "Service-Name": "review-service",
     },

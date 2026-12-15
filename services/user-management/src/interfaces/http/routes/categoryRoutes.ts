@@ -73,13 +73,12 @@ router.post(
  * @openapi
  * /api/category/trades:
  *   get:
- *   summary: Get all trades (categories) in the system
- *   description: Returns a list of all trades (categories) available in the system.
- *   tags: [Trades]
- *  responses:
- *    200:
- *    description: A list of all trades (categories).
- *
+ *     summary: Get all trades (categories) in the system
+ *     description: Returns a list of all trades (categories) available in the system.
+ *     tags: [Trades]
+ *     responses:
+ *       200:
+ *         description: A list of all trades (categories).
  */
 router.get("/trades", tradeController.listAll.bind(tradeController));
 
@@ -110,25 +109,26 @@ router.get(
  * /api/category/my-trades:
  *   post:
  *     summary: Add a trade to the artisan's profile
- *    description: Allows an authenticated artisan to add a trade(Category) to their profile.
- *    tags: [Trades]
- *   security:
- *    - bearerAuth: []
- *  requestBody:
- *    content:
- *      application/json:
- *        schema:
- *          type: object
- *          properties:
- *            trade:{ type: string, example: PHONES }
- *            otherTrade: { type: string, example: "Other trade name" }
- *
- *
- * responses:
- *   200:
- *     description: Trade added successfully.
- *  400:
- *   description: Invalid request parameters or trade already exists.
+ *     description: Allows an authenticated artisan to add a trade (category) to their profile.
+ *     tags: [Trades]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               trade: { type: string, example: PHONES }
+ *               otherTrade: { type: string, example: "Other trade name" }
+ *     responses:
+ *       200:
+ *         description: Trade added successfully.
+ *       400:
+ *         description: Invalid request parameters or trade already exists.
+ *       401:
+ *         description: Unauthorized.
  */
 router.post(
   "/my-trades",
