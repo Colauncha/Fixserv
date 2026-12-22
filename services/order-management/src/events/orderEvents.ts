@@ -27,8 +27,10 @@ export class OrderCreatedEvent extends BaseEvent {
       clientAddress: object;
       createdAt: string;
       // "QUOTE" = booked from an accepted quote (job request flow).
-      // Omitted for normal service bookings.
-      source?: "QUOTE";
+      // "DRAFT" = confirmed from a draft order; an ArtisanOrderNotification
+      //           event follows, which tells the artisan.
+      // Omitted for the older direct booking (createOrder).
+      source?: "QUOTE" | "DRAFT";
     },
   ) {
     super(payload);

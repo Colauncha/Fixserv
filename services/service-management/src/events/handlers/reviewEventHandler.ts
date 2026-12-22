@@ -68,30 +68,14 @@ export class ReviewEventsHandler {
   }
   */
 
+  // The service rating is now saved by review-and-feedback itself
+  // (PATCH /api/service/:serviceId/rating, internal key) right after a
+  // review is published or deleted, from ALL published reviews.
+  // Recalculating here read only the first page (20) of the review list and
+  // overwrote the correct value, so this only logs now.
   private async handleReviewPublished(event: ReviewPublishedEvent) {
-    try {
-      // Recalculate average including the newly published review
-      const { average, count } =
-        await this.ratingCalculator.calculateAverageServiceRating(
-          event.payload.serviceId,
-        );
-
-      // Update artisan's rating AND review count in user-management DB
-      await this.serviceRepository.updateRating(
-        event.payload.serviceId,
-        average,
-        count,
-      );
-
-      console.log(
-        `✅ Service ${event.payload.serviceId} rating updated: ${average} (${count} reviews)`,
-      );
-    } catch (e: any) {
-      // Non-fatal — rating update failed but review is already published
-      console.error(
-        `Failed to update service rating for ${event.payload.serviceId}:`,
-        e.message,
-      );
-    }
+    console.log(
+      `Service-Management: review ${event.payload.reviewId} published for service ${event.payload.serviceId}`,
+    );
   }
 }

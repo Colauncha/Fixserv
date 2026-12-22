@@ -12,6 +12,8 @@ import mongoSanitize from "express-mongo-sanitize";
 import { NotFoundError } from "@fixserv-colauncha/shared";
 import { errorHandler } from "@fixserv-colauncha/shared";
 import rootRouter from "./routes/rootRoutes";
+import swaggerUi from "swagger-ui-express";
+import { swaggerSpec, DOCS_BASE } from "./swagger";
 
 const app = express();
 
@@ -34,6 +36,17 @@ app.use(mongoSanitize());
 app.use(morgan("dev"));
 
 app.use("/search", rootRouter);
+// API docs: /api/search/docs (JSON at /api/search/docs.json).
+// Mounted before the search router.
+app.get(`${DOCS_BASE}.json`, (_req, res) => res.json(swaggerSpec));
+app.use(
+  DOCS_BASE,
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerSpec, {
+    customSiteTitle: "Fixserv API: Search",
+  }),
+);
+
 app.use("/api/search", searchRouter);
 
 app.all("*", async () => {

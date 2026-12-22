@@ -13,4 +13,10 @@ export interface ReviewRepository {
   getAverageArtisanRating(artisanId: string): Promise<number>;
   getAverageServiceRating(serviceId: string): Promise<number>;
   delete(id: string): Promise<void>;
+  findByOrderId(orderId: string): Promise<Review | null>;
+  // average + count over every published review (no paging)
+  ratingSummary(
+    by: "artisanId" | "serviceId",
+    id: string,
+  ): Promise<{ average: number; count: number }>;
 }

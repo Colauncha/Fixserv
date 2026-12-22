@@ -247,11 +247,11 @@ export class ReviewController {
       const reviewId = getParam(req, "reviewId");
       const { comment, artisanRating, serviceRating } = req.body;
 
-      const review = await this.reviewService.updateReview(reviewId, {
-        comment,
-        artisanRating,
-        serviceRating,
-      });
+      const review = await this.reviewService.updateReview(
+        reviewId,
+        req.currentUser!.id, // only the author can edit
+        { comment, artisanRating, serviceRating },
+      );
 
       if (!review) {
         throw new BadRequestError("Review not found");
@@ -379,9 +379,10 @@ export class ReviewController {
   async deleteReview(req: Request, res: Response) {
     try {
       const reviewId = getParam(req, "reviewId");
-      const userRole = req.currentUser?.role;
-
-      await this.reviewService.deleteReview(reviewId, userRole);
+      await this.reviewService.deleteReview(reviewId, {
+        id: req.currentUser!.id,
+        role: req.currentUser?.role,
+      });
 
       res.status(200).json({
         success: true,
@@ -412,14 +413,17 @@ export class ReviewController {
         });
       }
       const token = req.headers.authorization || "";
+      // artisanId / serviceId: optional, taken from the order
+      // comment: optional (star rating only is fine)
+      // serviceRating: optional, defaults to artisanRating
       const review = await this.reviewService.submitReview(
         orderId,
-        artisanId,
+        artisanId || undefined,
         req.currentUser!.id,
-        serviceId,
+        serviceId || undefined,
         new Feedback(comment),
-        new Rating(artisanRating, ratingDimensions),
-        new Rating(serviceRating, ratingDimensions),
+        new Rating(artisanRating, ratingDimensions, "artisanRating"),
+        new Rating(serviceRating ?? artisanRating, ratingDimensions, "serviceRating"),
         token,
       );
       res.status(201).json({ data: review.toDto() });

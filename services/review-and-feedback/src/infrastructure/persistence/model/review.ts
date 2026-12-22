@@ -34,7 +34,7 @@ export const reviewSchema = new mongoose.Schema(
     serviceRating: { type: ratingSchema, required: true },
     status: {
       type: String,
-      enum: ["pending", "published", "flagged"],
+      enum: ["pending", "processing", "published", "flagged"],
       default: "pending",
     },
     createdAt: { type: Date, default: Date.now },

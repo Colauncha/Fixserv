@@ -21,6 +21,11 @@ const artisanSchema = new mongoose.Schema(
     // from service-management ArtisanRatesUpdated: guarantee badge + fee
     offersGuarantee: { type: Boolean, default: false },
     callOutFee: { type: Number, default: 0 },
+    // from user-management ArtisanCreated/ArtisanUpdated, cleaned by
+    // normaliseSchedule() (utils/businessHours.ts). Missing = default hours.
+    businessHours: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    // from user-management ArtisanRated
+    reviewCount: { type: Number, default: 0 },
   },
   {
     // Indexes are created by ensureSearchIndexes() at startup (src/index.ts),

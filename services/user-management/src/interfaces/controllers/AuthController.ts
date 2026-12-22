@@ -21,6 +21,7 @@ import { refreshUserCache } from "../../infrastructure/utils/refreshUserCache";
 import { Categories } from "../../domain/value-objects/categories";
 import { Password } from "../../domain/value-objects/password";
 import { ArtisanUpdatedEvent } from "../../events/artisanUpdatedEvent";
+import { ArtisanRatedEvent } from "../../events/artisanRatedEvent";
 import { ClientModel } from "../../infrastructure/persistence/models/client";
 import { ArtisanModel } from "../../infrastructure/persistence/models/artisan";
 import { UserRole } from "../../domain/repositories/userRepository";
@@ -326,6 +327,7 @@ export class AuthController {
               location: updatedUser.location,
               skills: updatedUser.skills.skills,
               categories: updatedUser.getCategoryNames(),
+              businessHours: updatedUser.businessHours.toJSON(),
             }),
           );
           console.log(`✅ ArtisanUpdatedEvent published for ${updatedUser.id}`);
@@ -1074,6 +1076,21 @@ export class AuthController {
 
       // Invalidate cache so the fresh rating is immediately visible
       await this.authService.invalidateUserCache(artisanId);
+
+      // search-and-discovery keeps a copy of the rating (rating filter and
+      // "best rated first"). Non-fatal: the rating is already saved here.
+      try {
+        await this.eventBus.publish(
+          "artisan_events",
+          new ArtisanRatedEvent({
+            artisanId,
+            newRating: Number(rating),
+            reviewCount: Number(reviewCount),
+          }),
+        );
+      } catch (eventError: any) {
+        console.error("Failed to publish ArtisanRatedEvent:", eventError.message);
+      }
 
       console.log(
         `✅ Artisan ${artisanId} rating updated to ${rating} (${reviewCount} reviews)`,

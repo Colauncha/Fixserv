@@ -9,7 +9,7 @@ export class DeviceTokenController {
       const userId = req.currentUser!.id;
       const { token, platform } = req.body;
 
-      if (!token || !platform) {
+      if (!token || typeof token !== "string" || !platform) {
         return res.status(400).json({
           success: false,
           message: "token and platform (android | ios) are required",
@@ -54,16 +54,21 @@ export class DeviceTokenController {
   // Called on logout so we stop pushing to this device
   static async removeToken(req: Request, res: Response) {
     try {
+      const userId = req.currentUser!.id;
       const { token } = req.body;
 
-      if (!token) {
+      if (!token || typeof token !== "string") {
         return res.status(400).json({
           success: false,
           message: "token is required",
         });
       }
 
-      await DeviceTokenModel.findOneAndUpdate({ token }, { isActive: false });
+      // Only the user who owns this device can switch it off
+      await DeviceTokenModel.findOneAndUpdate(
+        { token, userId },
+        { isActive: false },
+      );
 
       res.status(200).json({
         success: true,
@@ -77,6 +82,12 @@ export class DeviceTokenController {
   static async testPush(req: Request, res: Response) {
     try {
       const { userId, title, body } = req.body;
+      if (!userId || !title || !body) {
+        return res.status(400).json({
+          success: false,
+          message: "userId, title and body are required",
+        });
+      }
       await PushNotificationService.sendToUser(
         userId,
         { title, body },

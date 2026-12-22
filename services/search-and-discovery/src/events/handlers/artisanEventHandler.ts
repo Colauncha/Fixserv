@@ -1,5 +1,6 @@
 import { RedisEventBus, EventAck } from "@fixserv-colauncha/shared";
 import { ArtisanModel } from "../../infrastructure/persistence/models/artisan";
+import { normaliseSchedule } from "../../infrastructure/utils/businessHours";
 
 export class ArtisanEventsHandler {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
@@ -21,12 +22,12 @@ export class ArtisanEventsHandler {
           case "ArtisanUpdated":
             await this.handleArtisanUpdated(event);
             break;
-          //case "ArtisanRated":
-          //  await this.handleArtisanRated(event);
-          //  break;
+          case "ArtisanRated":
+            await this.handleArtisanRated(event);
+            break;
           default:
             console.log(
-              `[service-management] Unhandled artisan event: ${event.eventName}`,
+              `[search-and-discovery] Unhandled artisan event: ${event.eventName}`,
             );
         }
       },
@@ -73,6 +74,7 @@ export class ArtisanEventsHandler {
         location,
         rating,
         categories,
+        businessHours,
       } = event.payload;
 
       const result = await ArtisanModel.findOneAndUpdate(
@@ -88,6 +90,8 @@ export class ArtisanEventsHandler {
             rating: rating || 0,
             categories: categories || [],
             role: "ARTISAN",
+            // undefined (not sent) = default hours; Mongoose drops the key
+            businessHours: normaliseSchedule(businessHours),
           },
         },
         { upsert: true, new: true },
@@ -164,8 +168,15 @@ export class ArtisanEventsHandler {
 
   private async handleArtisanUpdated(event: any) {
     try {
-      const { userId, fullName, businessName, location, skills, categories } =
-        event.payload;
+      const {
+        userId,
+        fullName,
+        businessName,
+        location,
+        skills,
+        categories,
+        businessHours,
+      } = event.payload;
       const updated = await ArtisanModel.findOneAndUpdate(
         { _id: userId },
         {
@@ -175,6 +186,8 @@ export class ArtisanEventsHandler {
             location,
             skillSet: skills, // this is what fixes the empty skillSet
             categories,
+            // Only sent by the profile update; undefined keeps what we have
+            businessHours: normaliseSchedule(businessHours),
             updatedAt: new Date(),
           },
         },
@@ -185,6 +198,30 @@ export class ArtisanEventsHandler {
       });
     } catch (error: any) {
       console.error("handleArtisanUpdated failed:", error.message);
+    }
+  }
+
+  // user-management saved a new average rating (after a review was
+  // published or deleted). Feeds the rating filter and "best rated first".
+  private async handleArtisanRated(event: any) {
+    try {
+      const { artisanId, newRating, reviewCount } = event.payload ?? {};
+      const rating = Number(newRating);
+      if (!artisanId || !Number.isFinite(rating) || rating < 0 || rating > 5) {
+        console.warn("ArtisanRated ignored, bad payload:", event.payload);
+        return;
+      }
+
+      const $set: Record<string, number> = { rating };
+      if (Number.isFinite(Number(reviewCount))) {
+        $set.reviewCount = Number(reviewCount);
+      }
+      // No upsert: a rating alone isn't enough to create a search entry.
+      // If this event is missed, the startup sync (syncFromSources) fixes it.
+      await ArtisanModel.updateOne({ _id: artisanId }, { $set });
+      console.log(`✅ Artisan rating synced to search: ${artisanId} -> ${rating}`);
+    } catch (error: any) {
+      console.error("handleArtisanRated failed:", error.message);
     }
   }
 }

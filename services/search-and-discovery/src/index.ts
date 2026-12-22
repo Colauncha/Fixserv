@@ -12,6 +12,7 @@ import {
 import { ArtisanEventsHandler } from "./events/handlers/artisanEventHandler";
 import { ServiceEventsHandler } from "./events/handlers/serviceEventHandler";
 import { ensureSearchIndexes } from "./infrastructure/persistence/ensureSearchIndexes";
+import { syncFromSources } from "./infrastructure/persistence/syncFromSources";
 
 if (!process.env.JWT_KEY) {
   throw new Error("JWT SECRET must be defined");
@@ -32,6 +33,12 @@ const start = async (): Promise<void> => {
   // the regex fallback still answers searches, just slower.
   await ensureSearchIndexes().catch((err) =>
     console.error("⚠️ ensureSearchIndexes failed:", err.message),
+  );
+
+  // Catch up ratings + business hours missed while we were down.
+  // Background + non-fatal: search works meanwhile, with the old values.
+  syncFromSources().catch((err) =>
+    console.error("⚠️ syncFromSources failed:", err.message),
   );
 
   const server = app.listen(4003, () => {

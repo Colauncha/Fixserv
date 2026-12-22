@@ -16,8 +16,8 @@ importers:
   .:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       express:
         specifier: ^4.21.2
         version: 4.22.1
@@ -41,8 +41,8 @@ importers:
   services/activity-service:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -144,8 +144,8 @@ importers:
   services/notifications-service:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -203,6 +203,12 @@ importers:
       opossum:
         specifier: ^9.0.0
         version: 9.0.0
+      swagger-jsdoc:
+        specifier: ^6.3.0
+        version: 6.3.0(openapi-types@12.1.3)
+      swagger-ui-express:
+        specifier: ^5.0.1
+        version: 5.0.1(express@4.22.1)
       uuid:
         specifier: ^11.1.0
         version: 11.1.0
@@ -243,6 +249,12 @@ importers:
       '@types/opossum':
         specifier: ^8.1.9
         version: 8.1.9
+      '@types/swagger-jsdoc':
+        specifier: ^6.0.4
+        version: 6.0.4
+      '@types/swagger-ui-express':
+        specifier: ^4.1.8
+        version: 4.1.8
       '@types/uuid':
         specifier: ^10.0.0
         version: 10.0.0
@@ -256,8 +268,8 @@ importers:
   services/order-management:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -368,8 +380,8 @@ importers:
   services/review-and-feedback:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -412,6 +424,12 @@ importers:
       morgan:
         specifier: ^1.10.0
         version: 1.10.1
+      swagger-jsdoc:
+        specifier: ^6.3.0
+        version: 6.3.0(openapi-types@12.1.3)
+      swagger-ui-express:
+        specifier: ^5.0.1
+        version: 5.0.1(express@4.22.1)
       uuid:
         specifier: ^11.1.0
         version: 11.1.0
@@ -446,6 +464,12 @@ importers:
       '@types/morgan':
         specifier: ^1.9.10
         version: 1.9.10
+      '@types/swagger-jsdoc':
+        specifier: ^6.0.4
+        version: 6.0.4
+      '@types/swagger-ui-express':
+        specifier: ^4.1.8
+        version: 4.1.8
       '@types/uuid':
         specifier: ^10.0.0
         version: 10.0.0
@@ -459,8 +483,8 @@ importers:
   services/search-and-discovery:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -497,6 +521,12 @@ importers:
       morgan:
         specifier: ^1.10.0
         version: 1.10.1
+      swagger-jsdoc:
+        specifier: ^6.3.0
+        version: 6.3.0(openapi-types@12.1.3)
+      swagger-ui-express:
+        specifier: ^5.0.1
+        version: 5.0.1(express@4.22.1)
       uuid:
         specifier: ^11.1.0
         version: 11.1.0
@@ -528,6 +558,12 @@ importers:
       '@types/morgan':
         specifier: ^1.9.10
         version: 1.9.10
+      '@types/swagger-jsdoc':
+        specifier: ^6.0.4
+        version: 6.0.4
+      '@types/swagger-ui-express':
+        specifier: ^4.1.8
+        version: 4.1.8
       '@types/uuid':
         specifier: ^10.0.0
         version: 10.0.0
@@ -541,8 +577,8 @@ importers:
   services/service-management:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -741,8 +777,8 @@ importers:
   services/user-management:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -910,8 +946,8 @@ importers:
   services/wallet-service:
     dependencies:
       '@fixserv-colauncha/shared':
-        specifier: ^1.0.33
-        version: 1.0.33
+        specifier: ^1.0.34
+        version: 1.0.34
       axios:
         specifier: ^1.9.0
         version: 1.13.6
@@ -1297,8 +1333,8 @@ packages:
     resolution: {integrity: sha512-c/z/gaIlaaLZEuGbE6sLUuJ61tskg1JghvhcNQzW948ASBinbVBBRnZTC4b4yt4LaEtJQkYlyzqLHcutFwEIvA==}
     engines: {node: '>=20.0.0'}
 
-  '@fixserv-colauncha/shared@1.0.33':
-    resolution: {integrity: sha512-mhEPA003GOvTmu2XQ+21K2c4uCWHtXlzD5qvs46VdDLM0QpGvpOsg4keCNa/Z044IFP4xmrqF8n8YY6fXpRkOA==}
+  '@fixserv-colauncha/shared@1.0.34':
+    resolution: {integrity: sha512-b1VQAqqA5t0FcjBjY0CXZvG1a+d+/SiaXhnO7Efm63i/JCg2mbeKao3Tr7cSPhwlDYreVFFqppO/w7ajIJcKmA==}
 
   '@google-cloud/firestore-api@0.2.0':
     resolution: {integrity: sha512-wfHJPZmLqzpy6FN6U+7HkkP/AKhGsbHSpEy/qL2TyI3/pKRAvpamQxZ2qvps5hMRgAjfuHCim+oeJj9RveCaqg==}
@@ -1859,6 +1895,10 @@ packages:
     resolution: {integrity: sha512-PYAthTa2m2VKxuvSD3DPC/Gy+U+sOA1LAuT8mkmRuvw+NACSaeXEQ+NHcVF7rONl6qcaxV3Uuemwawk+7+SJLw==}
     engines: {node: '>= 0.6'}
 
+  accepts@1.3.9:
+    resolution: {integrity: sha512-rE953YTErUDjIGLSJLf0OXT8AsdAFY8mI6ghNtJxWLNz5LqNYWCIJ8QfIZlDQI+QtmVUOGB59UrxMVdZ1Kni9Q==}
+    engines: {node: '>= 0.6'}
+
   acorn-walk@8.3.5:
     resolution: {integrity: sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw==}
     engines: {node: '>=0.4.0'}
@@ -2074,6 +2114,10 @@ packages:
 
   body-parser@1.20.4:
     resolution: {integrity: sha512-ZTgYYLMOXY9qKU/57FAo8F+HA2dGX7bqGc71txDRC1rS4frdFI5R7NhluHxH6M0YItAP0sHB4uqAOcYKxO6uGA==}
+    engines: {node: '>= 0.8', npm: 1.2.8000 || >= 1.4.16}
+
+  body-parser@1.20.9:
+    resolution: {integrity: sha512-FISIQxV5u91Y9gvuFq3q/tA/qTqLJn3AhRcEvyozyhJTh5OBFFtv827AdHU7Rbyct4r+Ba1/99oFa1Y3yuFsdw==}
     engines: {node: '>= 0.8', npm: 1.2.8000 || >= 1.4.16}
 
   brace-expansion@1.1.12:
@@ -2450,6 +2494,10 @@ packages:
     resolution: {integrity: sha512-Q0n9HRi4m6JuGIV1eFlmvJB7ZEVxu93IrMyiMsGC0lrMJMWzRgx6WGquyfQgZVb31vhGgXnfmPNNXmxnOkRBrg==}
     engines: {node: '>= 0.8'}
 
+  encodeurl@2.0.3:
+    resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
+    engines: {node: '>= 0.8'}
+
   end-of-stream@1.4.5:
     resolution: {integrity: sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg==}
 
@@ -2544,6 +2592,10 @@ packages:
 
   express@4.22.1:
     resolution: {integrity: sha512-F2X8g9P1X7uCPZMA3MVf9wcTqlyNp7IhH5qPCI0izhaOIYXaW9L535tGA3qmjRzpH+bZczqq7hVKxTR4NWnu+g==}
+    engines: {node: '>= 0.10.0'}
+
+  express@4.22.3:
+    resolution: {integrity: sha512-Bdcs4+3qlpVlx2NRn6fgX2Ue2/gGRaPeawebgclM0ERSCqDpA+owF1fdPwjJUTAJWMTuAaxjDf+hzb0/4eKvvw==}
     engines: {node: '>= 0.10.0'}
 
   extend@3.0.2:
@@ -3438,6 +3490,10 @@ packages:
     resolution: {integrity: sha512-+EUsqGPLsM+j/zdChZjsnX51g4XrHFOIXwfnCVPGlQk/k5giakcKsuxCObBRu6DSm9opw/O6slWbJdghQM4bBg==}
     engines: {node: '>= 0.6'}
 
+  negotiator@0.6.5:
+    resolution: {integrity: sha512-vW9jHoEh5h9LhFq1ty5UHkTKj41A4KXFxNhGt9NjLgftg+90zM0JztED16gRa9p+b/8R36ACwBTomlsQVgXnFQ==}
+    engines: {node: '>= 0.6'}
+
   neo-async@2.6.2:
     resolution: {integrity: sha512-Yd3UES5mWCSqR+qNT93S3UoYUkqAZ9lLg8a7g9rimsWmYGK8cVToA4/sF3RrshdyV3sAGMXVUmpMYOw+dLpOuw==}
 
@@ -3508,6 +3564,10 @@ packages:
     resolution: {integrity: sha512-W67iLl4J2EXEGTbfeHCffrjDfitvLANg0UlX3wFUUSTx92KXRFegMHUVgSqE+wvhAbi4WqjGg9czysTV2Epbew==}
     engines: {node: '>= 0.4'}
 
+  object-inspect@1.14.0:
+    resolution: {integrity: sha512-IVgHNlp/jwQX271+Xzoq9LZNTWXxZK+cEOrGBOBxXNbn7fapnZ+Ts6TVMgNOuAezwG2wdtnMX97tTPK6VEnuOQ==}
+    engines: {node: '>= 0.4'}
+
   object-keys@1.1.1:
     resolution: {integrity: sha512-NuAESUOUMrlIXOfHKzD6bpPu3tYt3xvjNdRIQ+FeT0lNb4K8WR70CaDxhuNguS2XG+GjkyMwOzsN5ZktImfhLA==}
     engines: {node: '>= 0.4'}
@@ -3518,6 +3578,10 @@ packages:
 
   on-finished@2.4.1:
     resolution: {integrity: sha512-oVlzkg3ENAhCk2zdv7IJwd/QUD4z2RxRwpkcGY8psCVcCYZNq4wYnVWALHM+brtuJjePWiYF/ClmuDr8Ch5+kg==}
+    engines: {node: '>= 0.8'}
+
+  on-finished@2.4.2:
+    resolution: {integrity: sha512-ATWUv387i+nLD49EiDoOft5scf32Vsdz3ktrQJG9bi7jRFmaXTssvyvj1EmeKVVgvesbqUtvQQvaS2TpTukAZQ==}
     engines: {node: '>= 0.8'}
 
   on-headers@1.1.0:
@@ -3602,6 +3666,9 @@ packages:
   path-to-regexp@0.1.12:
     resolution: {integrity: sha512-RA1GjUVMnvYFxuqovrEqZoxxW5NUZqbwKtYz/Tt7nXerk0LbLblQmrsgdeOxV5SFHf0UDggjS/bSeOZwt1pmEQ==}
 
+  path-to-regexp@0.1.13:
+    resolution: {integrity: sha512-A/AGNMFN3c8bOlvV9RreMdrv7jsmF9XIfDeCd87+I8RNg6s78BhJxMu69NEMHBSJFxKidViTEdruRwEk/WIKqA==}
+
   path-type@6.0.0:
     resolution: {integrity: sha512-Vj7sf++t5pBD637NSfkxpHSMfWaeig5+DKWLhcqIYx6mWQz5hdJTGDVMQiJcw1ZYkhs7AazKDGpRVji1LJCZUQ==}
     engines: {node: '>=18'}
@@ -3664,6 +3731,10 @@ packages:
     resolution: {integrity: sha512-llQsMLSUDUPT44jdrU/O37qlnifitDP+ZwrmmZcoSKyLKvtZxpyV0n2/bD/N4tBAAZ/gJEdZU7KMraoK1+XYAg==}
     engines: {node: '>= 0.10'}
 
+  proxy-addr@2.0.8:
+    resolution: {integrity: sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==}
+    engines: {node: '>= 0.10'}
+
   proxy-from-env@1.1.0:
     resolution: {integrity: sha512-D+zkORCbA9f1tdWRK0RaCR3GPv50cMxcrz4X8k5LTSUD1Dkw47mKJEZQNunItRTkWwgtaUSo1RVFRIG9ZXiFYg==}
 
@@ -3685,6 +3756,10 @@ packages:
 
   qs@6.15.0:
     resolution: {integrity: sha512-mAZTtNCeetKMH+pSjrb76NAM8V9a05I9aBZOHztWy/UqcJdQYNsf59vrRKWnojAT9Y+GbIvoTBC++CPHqpDBhQ==}
+    engines: {node: '>=0.6'}
+
+  qs@6.16.3:
+    resolution: {integrity: sha512-sW09qAaIaVrB8p5tTWxx32sY5b0gZnF2tMBX/vwlv4iv5lvri8GnpYWKRKunDgrOF0YgjFZOPvUh8/QMmYhoww==}
     engines: {node: '>=0.6'}
 
   queue-microtask@1.2.3:
@@ -3869,6 +3944,10 @@ packages:
     resolution: {integrity: sha512-FCLHtRD/gnpCiCHEiJLOwdmFP+wzCmDEkc9y7NsYxeF4u7Btsn1ZuwgwJGxImImHicJArLP4R0yX4c2KCrMrTA==}
     engines: {node: '>= 0.4'}
 
+  side-channel-list@1.0.1:
+    resolution: {integrity: sha512-mjn/0bi/oUURjc5Xl7IaWi/OJJJumuoJFQJfDDyO46+hBWsfaVM65TBHq2eoZBhzl9EchxOijpkbRC8SVBQU0w==}
+    engines: {node: '>= 0.4'}
+
   side-channel-map@1.0.1:
     resolution: {integrity: sha512-VCjCNfgMsby3tTdo02nbjtM/ewra6jPHmpThenkTYh8pG9ucZ/1P8So4u4FGBek/BjpOVsDCMoLA/iuBKIFXRA==}
     engines: {node: '>= 0.4'}
@@ -3879,6 +3958,10 @@ packages:
 
   side-channel@1.1.0:
     resolution: {integrity: sha512-ZX99e6tRweoUXqR+VBrslhda51Nh5MTQwou5tnUDgbtyM0dBgmhEDtWGP/xbKn6hqfPRHujUNwz5fy/wbbhnpw==}
+    engines: {node: '>= 0.4'}
+
+  side-channel@1.1.1:
+    resolution: {integrity: sha512-6x6dK6zJdpTzF4sQeNYxwtvBzf6Eg4GtlesS94HOvTudUeyK2WXAaIfmDgsyslYrRBeFIlsi54AYsFGUuhmvrQ==}
     engines: {node: '>= 0.4'}
 
   sift@17.1.3:
@@ -4674,7 +4757,7 @@ snapshots:
       express: 4.22.1
       tslib: 2.8.1
 
-  '@fixserv-colauncha/shared@1.0.33':
+  '@fixserv-colauncha/shared@1.0.34':
     dependencies:
       '@redis/client': 5.11.0
       cookie-session: 2.1.1
@@ -5303,8 +5386,6 @@ snapshots:
       '@types/express': 4.17.21
       '@types/keygrip': 1.0.6
       express: 4.22.1
-    transitivePeerDependencies:
-      - supports-color
 
   '@types/cookiejar@2.1.5':
     dependencies:
@@ -5330,8 +5411,6 @@ snapshots:
       '@types/qs': 6.14.0
       '@types/serve-static': 2.2.0
       express: 4.22.1
-    transitivePeerDependencies:
-      - supports-color
 
   '@types/http-errors@2.0.5':
     dependencies:
@@ -5402,8 +5481,6 @@ snapshots:
     dependencies:
       '@types/express': 4.17.21
       express: 4.22.1
-    transitivePeerDependencies:
-      - supports-color
 
   '@types/node@24.11.0':
     dependencies:
@@ -5479,8 +5556,6 @@ snapshots:
       '@types/express': 4.17.21
       '@types/serve-static': 2.2.0
       express: 4.22.1
-    transitivePeerDependencies:
-      - supports-color
 
   '@types/uuid@10.0.0':
     dependencies:
@@ -5623,6 +5698,14 @@ snapshots:
       express: 4.22.1
       mime-types: 2.1.35
       negotiator: 0.6.3
+    transitivePeerDependencies:
+      - supports-color
+
+  accepts@1.3.9:
+    dependencies:
+      express: 4.22.3
+      mime-types: 2.1.35
+      negotiator: 0.6.5
     transitivePeerDependencies:
       - supports-color
 
@@ -5929,6 +6012,24 @@ snapshots:
       iconv-lite: 0.4.24
       on-finished: 2.4.1
       qs: 6.14.2
+      raw-body: 2.5.3
+      type-is: 1.6.18
+      unpipe: 1.0.0
+    transitivePeerDependencies:
+      - supports-color
+
+  body-parser@1.20.9:
+    dependencies:
+      bytes: 3.1.2
+      content-type: 1.0.5
+      debug: 2.6.9
+      depd: 2.0.0
+      destroy: 1.2.0
+      express: 4.22.3
+      http-errors: 2.0.1
+      iconv-lite: 0.4.24
+      on-finished: 2.4.2
+      qs: 6.16.3
       raw-body: 2.5.3
       type-is: 1.6.18
       unpipe: 1.0.0
@@ -6436,6 +6537,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  encodeurl@2.0.3:
+    dependencies:
+      express: 4.22.3
+    transitivePeerDependencies:
+      - supports-color
+
   end-of-stream@1.4.5:
     dependencies:
       express: 4.22.1
@@ -6585,6 +6692,42 @@ snapshots:
       path-to-regexp: 0.1.12
       proxy-addr: 2.0.7
       qs: 6.14.2
+      range-parser: 1.2.1
+      safe-buffer: 5.2.1
+      send: 0.19.2
+      serve-static: 1.16.3
+      setprototypeof: 1.2.0
+      statuses: 2.0.2
+      type-is: 1.6.18
+      utils-merge: 1.0.1
+      vary: 1.1.2
+    transitivePeerDependencies:
+      - supports-color
+
+  express@4.22.3:
+    dependencies:
+      accepts: 1.3.9
+      array-flatten: 1.1.1
+      body-parser: 1.20.9
+      content-disposition: 0.5.4
+      content-type: 1.0.5
+      cookie: 0.7.2
+      cookie-signature: 1.0.7
+      debug: 2.6.9
+      depd: 2.0.0
+      encodeurl: 2.0.3
+      escape-html: 1.0.3
+      etag: 1.8.1
+      finalhandler: 1.3.2
+      fresh: 0.5.2
+      http-errors: 2.0.1
+      merge-descriptors: 1.0.3
+      methods: 1.1.2
+      on-finished: 2.4.2
+      parseurl: 1.3.3
+      path-to-regexp: 0.1.13
+      proxy-addr: 2.0.8
+      qs: 6.16.3
       range-parser: 1.2.1
       safe-buffer: 5.2.1
       send: 0.19.2
@@ -8105,6 +8248,12 @@ snapshots:
     dependencies:
       express: 4.22.1
 
+  negotiator@0.6.5:
+    dependencies:
+      express: 4.22.3
+    transitivePeerDependencies:
+      - supports-color
+
   neo-async@2.6.2:
     dependencies:
       express: 4.22.1
@@ -8187,6 +8336,12 @@ snapshots:
     dependencies:
       express: 4.22.1
 
+  object-inspect@1.14.0:
+    dependencies:
+      express: 4.22.3
+    transitivePeerDependencies:
+      - supports-color
+
   object-keys@1.1.1:
     dependencies:
       express: 4.22.1
@@ -8200,6 +8355,13 @@ snapshots:
     dependencies:
       ee-first: 1.1.1
       express: 4.22.1
+    transitivePeerDependencies:
+      - supports-color
+
+  on-finished@2.4.2:
+    dependencies:
+      ee-first: 1.1.1
+      express: 4.22.3
     transitivePeerDependencies:
       - supports-color
 
@@ -8219,7 +8381,9 @@ snapshots:
 
   openapi-types@12.1.3:
     dependencies:
-      express: 4.22.1
+      express: 4.22.3
+    transitivePeerDependencies:
+      - supports-color
 
   opossum@9.0.0:
     dependencies:
@@ -8308,6 +8472,10 @@ snapshots:
   path-to-regexp@0.1.12:
     dependencies:
       express: 4.22.1
+
+  path-to-regexp@0.1.13:
+    dependencies:
+      express: 4.22.3
     transitivePeerDependencies:
       - supports-color
 
@@ -8399,6 +8567,14 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  proxy-addr@2.0.8:
+    dependencies:
+      express: 4.22.3
+      forwarded: 0.2.0
+      ipaddr.js: 1.9.1
+    transitivePeerDependencies:
+      - supports-color
+
   proxy-from-env@1.1.0:
     dependencies:
       express: 4.22.1
@@ -8430,6 +8606,14 @@ snapshots:
       express: 4.22.1
       side-channel: 1.1.0
 
+  qs@6.16.3:
+    dependencies:
+      es-define-property: 1.0.1
+      express: 4.22.3
+      side-channel: 1.1.1
+    transitivePeerDependencies:
+      - supports-color
+
   queue-microtask@1.2.3:
     dependencies:
       express: 4.22.1
@@ -8457,9 +8641,11 @@ snapshots:
 
   react-dom@19.2.4(react@19.2.4):
     dependencies:
-      express: 4.22.1
+      express: 4.22.3
       react: 19.2.4
       scheduler: 0.27.0
+    transitivePeerDependencies:
+      - supports-color
 
   react-is@18.3.1:
     dependencies:
@@ -8472,7 +8658,9 @@ snapshots:
 
   react@19.2.4:
     dependencies:
-      express: 4.22.1
+      express: 4.22.3
+    transitivePeerDependencies:
+      - supports-color
 
   readable-stream@3.6.2:
     dependencies:
@@ -8628,7 +8816,9 @@ snapshots:
 
   scheduler@0.27.0:
     dependencies:
-      express: 4.22.1
+      express: 4.22.3
+    transitivePeerDependencies:
+      - supports-color
 
   selderee@0.11.0:
     dependencies:
@@ -8705,6 +8895,14 @@ snapshots:
       express: 4.22.1
       object-inspect: 1.13.4
 
+  side-channel-list@1.0.1:
+    dependencies:
+      es-errors: 1.3.0
+      express: 4.22.3
+      object-inspect: 1.14.0
+    transitivePeerDependencies:
+      - supports-color
+
   side-channel-map@1.0.1:
     dependencies:
       call-bound: 1.0.4
@@ -8730,6 +8928,17 @@ snapshots:
       side-channel-list: 1.0.0
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
+
+  side-channel@1.1.1:
+    dependencies:
+      es-errors: 1.3.0
+      express: 4.22.3
+      object-inspect: 1.14.0
+      side-channel-list: 1.0.1
+      side-channel-map: 1.0.1
+      side-channel-weakmap: 1.0.2
+    transitivePeerDependencies:
+      - supports-color
 
   sift@17.1.3:
     dependencies:
@@ -9137,6 +9346,8 @@ snapshots:
   typescript@5.9.3:
     dependencies:
       express: 4.22.1
+    transitivePeerDependencies:
+      - supports-color
 
   uglify-js@3.19.3:
     dependencies:

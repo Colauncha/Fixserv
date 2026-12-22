@@ -136,6 +136,7 @@ export class NotificationService {
       userAgent?: string;
       ipAddress?: string;
     },
+    userRole?: string,
   ): Promise<void> {
     console.log("markAsRead called with:", { notificationId, userId }); // Debug log
 
@@ -149,6 +150,33 @@ export class NotificationService {
 
       if (!notification) {
         throw new Error("Notification not found");
+      }
+
+      // Broadcast (sent to a role or to everyone): one document shared by
+      // many users, so the read is recorded per user in the tracking table.
+      const doc = await NotificationModel.findById(notificationId)
+        .select("targetRole")
+        .lean();
+      if (doc?.targetRole) {
+        if (doc.targetRole !== "ALL" && doc.targetRole !== userRole) {
+          throw new Error("Notification not found");
+        }
+        const readAt = new Date();
+        await NotificationReadTrackingModel.findOneAndUpdate(
+          { notificationId, userId },
+          { $setOnInsert: { notificationId, userId, readAt } },
+          { upsert: true },
+        );
+        await this.eventBus.publish(
+          "notification_events",
+          new NotificationReadEvent({
+            notificationId,
+            userId,
+            readAt: readAt.toISOString(),
+            metadata,
+          }),
+        );
+        return;
       }
 
       if (notification.userId !== userId) {
