@@ -1,4 +1,5 @@
 import { BaseEvent } from "@fixserv-colauncha/shared";
+import { BusinessHoursSchedule } from "../domain/value-objects/businessHours";
 
 export class ArtisanUpdatedEvent extends BaseEvent {
   eventName = "ArtisanUpdated";
@@ -12,6 +13,9 @@ export class ArtisanUpdatedEvent extends BaseEvent {
       location: string;
       skills: string[];
       categories: string[];
+      // Full weekly schedule; search uses it for "available now".
+      // Left out when the publisher didn't change hours.
+      businessHours?: BusinessHoursSchedule;
     },
   ) {
     super(payload);

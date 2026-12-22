@@ -16,13 +16,38 @@ import { UserManagementClient } from "../../infrastructure/clients/userManagemen
 import { ServiceManagementClient } from "../../infrastructure/clients/serviceManagementClient";
 import { RatingCalculator } from "../../domain/services/ratingCalculator";
 
-import {
-  ReviewCreatedEvent,
-  ReviewUpdatedEvent,
-} from "../../events/reviewEvents";
+import { ReviewCreatedEvent } from "../../events/reviewEvents";
 import { ReviewPublishedEvent } from "../../events/reviewPublishedEvent";
 import { clearPublishedCache } from "../../infrastructure/utils/clearPublishedCache";
 import { OrderManagementClient } from "../../infrastructure/clients/orderManagementClient";
+
+// Orders created from a job request have no catalogue service:
+// order-management stores serviceId = "job-request:<requestId>".
+// Those reviews rate the artisan only.
+export function isJobRequestService(serviceId?: string): boolean {
+  return !serviceId || serviceId.startsWith("job-request:");
+}
+
+type RatingInput =
+  | number
+  | string
+  | {
+      value: number;
+      dimensions?: {
+        quality?: number;
+        professionalism?: number;
+        communication?: number;
+        punctuality?: number;
+      };
+    };
+
+// PATCH body accepts  artisanRating: 4   or   artisanRating: { value: 4, dimensions }
+function toRating(input: RatingInput, label: string): Rating {
+  if (input !== null && typeof input === "object") {
+    return new Rating(input.value, input.dimensions, label);
+  }
+  return new Rating(input, undefined, label);
+}
 
 export class ReviewService {
   private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
@@ -36,35 +61,50 @@ export class ReviewService {
     private orderManagementClient?: OrderManagementClient,
   ) {}
 
+  // artisanId / serviceId are optional: they are taken from the order.
+  // If the app sends them, they must match the order.
   async submitReview(
     orderId: string,
-    artisanId: string,
+    artisanId: string | undefined,
     clientId: string,
-    serviceId: string,
+    serviceId: string | undefined,
     feedback: Feedback,
     artisanRating: Rating,
     serviceRating: Rating,
     token: string,
   ): Promise<Review> {
-    await this.validateReferences(
+    const refs = await this.resolveReferences(
       orderId,
-      artisanId,
       clientId,
+      artisanId,
       serviceId,
       token,
     );
+
+    if (await this.reviewRepository.findByOrderId(orderId)) {
+      throw new BadRequestError("You have already reviewed this order");
+    }
+
     const review = Review.create(
       uuidv4(),
       orderId,
-      artisanId,
+      refs.artisanId,
       clientId,
-      serviceId,
+      refs.serviceId,
       feedback,
       artisanRating,
       serviceRating,
     );
 
-    await this.reviewRepository.save(review);
+    try {
+      await this.reviewRepository.save(review);
+    } catch (err: any) {
+      // two submits at the same moment: the unique orderId index catches it
+      if (err?.code === 11000) {
+        throw new BadRequestError("You have already reviewed this order");
+      }
+      throw err;
+    }
 
     this.processingReviews.set(
       review.id,
@@ -75,6 +115,7 @@ export class ReviewService {
 
     return review;
   }
+
   private async processReview(review: Review): Promise<void> {
     try {
       review.markAsProcessing();
@@ -101,7 +142,6 @@ export class ReviewService {
           serviceRating: review.serviceRating.value,
           hasComment,
           comment: review.feedback?.comment,
-          // status: review.status,
         }),
       );
       console.log(`Published ReviewCreatedEvent for ${review.id}`);
@@ -129,6 +169,10 @@ export class ReviewService {
         await this.reviewRepository.save(review);
 
         await clearPublishedCache(review.artisanId, review.serviceId);
+
+        // The review now counts: push the new average + count to the
+        // artisan profile and the service (the only place ratings are written)
+        await this.syncRatings(review.artisanId, review.serviceId);
 
         await this.eventBus.publish(
           "review_events",
@@ -160,6 +204,9 @@ export class ReviewService {
       } else {
         review.markAsFailed(ackResult.error ?? "Processing failed");
         await this.reviewRepository.save(review);
+        // An edited review that failed is no longer published: keep the
+        // profile numbers in line with what the average endpoint returns
+        await this.syncRatings(review.artisanId, review.serviceId);
       }
     } catch (error: any) {
       review.markAsFailed(error.message);
@@ -168,6 +215,42 @@ export class ReviewService {
     } finally {
       this.processingReviews.delete(review.id);
     }
+  }
+
+  // Recalculate from ALL published reviews and save on the artisan profile
+  // (user-management) and the service (service-management). Uses their
+  // internal-key rating routes. Failures are logged, never thrown: the
+  // review itself is already saved.
+  async syncRatings(artisanId: string, serviceId: string): Promise<void> {
+    if (!this.ratingCalculator) return;
+
+    const tasks: Promise<unknown>[] = [];
+
+    tasks.push(
+      this.ratingCalculator
+        .calculateAverageArtisanRating(artisanId)
+        .then(({ average, count }) =>
+          this.userManagementClient?.updateArtisanRating(artisanId, average, count),
+        )
+        .catch((err) =>
+          console.error(`Failed to update artisan ${artisanId} rating: ${err.message}`),
+        ),
+    );
+
+    if (!isJobRequestService(serviceId)) {
+      tasks.push(
+        this.ratingCalculator
+          .calculateAverageServiceRating(serviceId)
+          .then(({ average, count }) =>
+            this.serviceManagementClient?.updateServiceRating(serviceId, average, count),
+          )
+          .catch((err) =>
+            console.error(`Failed to update service ${serviceId} rating: ${err.message}`),
+          ),
+      );
+    }
+
+    await Promise.all(tasks);
   }
 
   private async waitForProcessingAck(
@@ -234,31 +317,50 @@ export class ReviewService {
     });
   }
 
-  private async validateReferences(
+  // The order decides who and what is reviewed:
+  // it must belong to this client and be COMPLETED.
+  private async resolveReferences(
     orderId: string,
-    artisanId: string,
     clientId: string,
-    serviceId: string,
+    artisanId: string | undefined,
+    serviceId: string | undefined,
     token: string,
-  ): Promise<void> {
-    const [artisan, service, orderValidation] = await Promise.all([
-      this.userManagementClient?.getArtisan(artisanId),
-      this.serviceManagementClient?.getService(serviceId),
-      this.orderManagementClient?.validateOrderOwnership(
-        orderId,
-        clientId,
-        artisanId,
-        serviceId,
-        token,
-      ),
+  ): Promise<{ artisanId: string; serviceId: string }> {
+    if (!this.orderManagementClient) {
+      throw new Error("Order service is not configured");
+    }
+    const order = await this.orderManagementClient.getOrder(orderId, token);
+
+    if (!order.exists) throw new BadRequestError("Order does not exist");
+    if (order.clientId !== clientId) {
+      throw new BadRequestError("Order does not belong to this client");
+    }
+    if (artisanId && artisanId !== order.artisanId) {
+      throw new BadRequestError("Order was not fulfilled by this artisan");
+    }
+    if (serviceId && serviceId !== order.serviceId) {
+      throw new BadRequestError("Order is not for this service");
+    }
+    if (!order.isCompleted) {
+      throw new BadRequestError("Only completed orders can be reviewed");
+    }
+
+    const orderArtisanId = order.artisanId!;
+    const orderServiceId = order.serviceId!;
+
+    const [artisan, service] = await Promise.all([
+      this.userManagementClient?.getArtisan(orderArtisanId),
+      isJobRequestService(orderServiceId)
+        ? Promise.resolve({ exists: true }) // no catalogue service to check
+        : this.serviceManagementClient?.getService(orderServiceId),
     ]);
 
-    if (!artisan?.exists) throw new Error("Artisan does not exist");
-    if (!service?.exists) throw new Error("Service does not exist");
-    if (orderValidation && !orderValidation.valid) {
-      throw new Error(orderValidation.reason ?? "Order validation failed");
-    }
+    if (!artisan?.exists) throw new BadRequestError("Artisan does not exist");
+    if (!service?.exists) throw new BadRequestError("Service does not exist");
+
+    return { artisanId: orderArtisanId, serviceId: orderServiceId };
   }
+
   async getArtisanAverageRating(artisanId: string) {
     return await this.ratingCalculator?.calculateAverageArtisanRating(
       artisanId,
@@ -271,43 +373,33 @@ export class ReviewService {
     );
   }
 
+  // Only the client who wrote the review can edit it
   async updateReview(
     reviewId: string,
+    clientId: string,
     update: {
       comment?: string;
-      artisanRating?: {
-        value: number;
-        dimensions?: {
-          quality?: number;
-          professionalism?: number;
-          communication?: number;
-          punctuality?: number;
-        };
-      };
-      serviceRating?: {
-        value: number;
-        dimensions?: {
-          quality?: number;
-          professionalism?: number;
-          communication?: number;
-          punctuality?: number;
-        };
-      };
+      artisanRating?: RatingInput;
+      serviceRating?: RatingInput;
     },
   ): Promise<Review> {
     const review = await this.reviewRepository.findById(reviewId);
-    if (!review) {
+    if (!review || review.clientId !== clientId) {
       throw new BadRequestError("Review not found");
     }
 
-    const newArtisanRating = update.artisanRating
-      ? new Rating(update.artisanRating.value, update.artisanRating.dimensions)
-      : undefined;
-    const newServiceRating = update.serviceRating
-      ? new Rating(update.serviceRating.value, update.serviceRating.dimensions)
-      : undefined;
+    const newArtisanRating =
+      update.artisanRating !== undefined
+        ? toRating(update.artisanRating, "artisanRating")
+        : undefined;
+    const newServiceRating =
+      update.serviceRating !== undefined
+        ? toRating(update.serviceRating, "serviceRating")
+        : undefined;
+    const newFeedback =
+      update.comment !== undefined ? new Feedback(update.comment) : undefined;
 
-    review.updateContent(update.comment, newArtisanRating, newServiceRating);
+    review.updateContent(newFeedback, newArtisanRating, newServiceRating);
 
     await this.reviewRepository.update(review);
 
@@ -316,25 +408,30 @@ export class ReviewService {
     return review;
   }
 
-  async deleteReview(id: string, userRole?: string): Promise<void> {
+  // ADMIN: any review. CLIENT: only their own, and only while pending/flagged.
+  async deleteReview(
+    id: string,
+    user: { id: string; role?: string },
+  ): Promise<void> {
     const review = await this.reviewRepository.findById(id);
-    if (!review) throw new BadRequestError("Review not found");
+    const isAdmin = user.role === "ADMIN";
+    if (!review || (!isAdmin && review.clientId !== user.id)) {
+      throw new BadRequestError("Review not found");
+    }
 
-    //if (!review.canBeDeleted()) {
-    //  throw new BadRequestError(
-    //    "Only pending or flagged reviews can be deleted"
-    //  );
-    //}
-    if (!review.canBeDeleted(userRole)) {
-      // Pass userRole here
+    if (!review.canBeDeleted(user.role)) {
       throw new BadRequestError(
-        userRole === "ADMIN"
-          ? "Admin override failed"
-          : "Only pending or flagged reviews can be deleted",
+        "Only pending or flagged reviews can be deleted",
       );
     }
 
+    const wasPublished = review.status === "published";
     await this.reviewRepository.delete(id);
+
+    // A published review counted in the averages: recalculate without it
+    if (wasPublished) {
+      await this.syncRatings(review.artisanId, review.serviceId);
+    }
   }
 
   async findByArtisan(artisanId: string, status?: string) {

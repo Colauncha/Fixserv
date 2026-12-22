@@ -16,7 +16,7 @@ export class UserManagementClient {
         rating: response.data.rating,
       };
     } catch (error: any) {
-      if (error.response?.status === 404) {
+      if (error.response?.status === 404 || error.message === "Resource not found") {
         return { exists: false };
       }
       throw new Error(`Failed to fetch artisan: ${error.message}`);

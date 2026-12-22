@@ -5,17 +5,16 @@ export class Feedback {
   private _moderationNotes: string[] = [];
   private _attachments: string[] = [];
 
-  constructor(comment?: string) {
-    if (!comment) {
-      throw new BadRequestError("Feedback comment is required");
-    }
-    if (typeof comment !== "string") {
+  // The comment is optional: a client may leave only a star rating.
+  constructor(comment?: string | null) {
+    if (comment !== undefined && comment !== null && typeof comment !== "string") {
       throw new BadRequestError("Feedback comment must be a string");
     }
-    if (comment.length > 500) {
-      throw new BadRequestError("Feedback comment too long");
+    const clean = (comment ?? "").trim();
+    if (clean.length > 500) {
+      throw new BadRequestError("Feedback comment too long (max 500 characters)");
     }
-    this._comment = comment;
+    this._comment = clean;
   }
 
   addModerationNote(note: string) {

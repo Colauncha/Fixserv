@@ -28,6 +28,9 @@ export class ServiceEventsHandler {
           case "ArtisanRatesUpdated":
             await this.handleArtisanRatesUpdated(event);
             break;
+          case "ServiceRated":
+            await this.handleServiceRated(event);
+            break;
         }
       },
     );
@@ -130,6 +133,22 @@ export class ServiceEventsHandler {
       );
     } catch (error: any) {
       console.error("handleArtisanRatesUpdated failed:", error.message);
+    }
+  }
+
+  // service-management saved a new average rating for this service
+  private async handleServiceRated(event: any) {
+    try {
+      const { serviceId, newRating } = event.payload ?? {};
+      const rating = Number(newRating);
+      if (!serviceId || !Number.isFinite(rating) || rating < 0 || rating > 5) {
+        console.warn("ServiceRated ignored, bad payload:", event.payload);
+        return;
+      }
+      await ServiceModel.updateOne({ _id: serviceId }, { $set: { rating } });
+      console.log(`✅ Service rating synced to search: ${serviceId} -> ${rating}`);
+    } catch (error: any) {
+      console.error("handleServiceRated failed:", error.message);
     }
   }
 

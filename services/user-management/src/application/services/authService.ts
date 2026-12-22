@@ -964,6 +964,7 @@ export class AuthService implements IAuthService {
             location: profileData.location ?? "",
             rating: 0,
             categories: trades.map((t) => t.code),
+            businessHours: newProfile.businessHours.toJSON(),
           }),
         );
       } catch (eventError: any) {

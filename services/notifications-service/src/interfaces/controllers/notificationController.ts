@@ -129,6 +129,7 @@ export class NotificationController {
         notificationId,
         userId,
         metadata,
+        req.currentUser!.role,
       );
 
       res.status(200).json({

@@ -820,6 +820,7 @@ export class OrderService {
       title: service.details.title,
       clientAddress: client.deliveryAddress,
       createdAt: savedOrder.createdAt.toISOString(),
+      source: "DRAFT", // notifications: ArtisanOrderNotification tells the artisan
     });
     await this.eventBus.publish("order_events", event);
 

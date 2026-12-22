@@ -3,11 +3,30 @@ import { getMessaging, type Message } from "firebase-admin/messaging";
 import { getFirebaseApp } from "./firebaseAdmin";
 import { DeviceTokenModel } from "../persistence/models/deviceTokenModel";
 
+// FCM only accepts string values in `data`. A number, boolean or undefined
+// makes FCM reject that message ("messaging/invalid-payload") — silently,
+// as a failed send. So: drop empty values, turn everything else into text.
+export function toPushData(
+  data?: Record<string, unknown>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(data ?? {})) {
+    if (value === undefined || value === null) continue;
+    out[key] =
+      typeof value === "string"
+        ? value
+        : typeof value === "object"
+          ? JSON.stringify(value)
+          : String(value);
+  }
+  return out;
+}
+
 export class PushNotificationService {
   static async sendToUser(
     userId: string,
     notification: { title: string; body: string },
-    data?: Record<string, string>,
+    data?: Record<string, unknown>,
   ): Promise<void> {
     const tokens = await DeviceTokenModel.find({
       userId,
@@ -18,6 +37,7 @@ export class PushNotificationService {
 
     const app = getFirebaseApp();
     const messaging = getMessaging(app);
+    const pushData = toPushData(data);
 
     const messages: Message[] = tokens.map((t) => ({
       token: t.token,
@@ -25,13 +45,15 @@ export class PushNotificationService {
         title: notification.title,
         body: notification.body,
       },
-      data: data ?? {},
+      data: pushData,
       android: {
         priority: "high",
         notification: { sound: "default" },
       },
+      // No fixed badge number here: the app sets the badge from
+      // GET /api/notifications/unread-count.
       apns: {
-        payload: { aps: { sound: "default", badge: 1 } },
+        payload: { aps: { sound: "default" } },
       },
     }));
 
@@ -41,12 +63,17 @@ export class PushNotificationService {
     // Clean up stale tokens that FCM rejected
     const staleTokens: string[] = [];
     response.responses.forEach((res, i) => {
+      if (res.success) return;
+      const code = res.error?.code;
       if (
-        !res.success &&
-        (res.error?.code === "messaging/registration-token-not-registered" ||
-          res.error?.code === "messaging/invalid-registration-token")
+        code === "messaging/registration-token-not-registered" ||
+        code === "messaging/invalid-registration-token"
       ) {
         staleTokens.push(tokens[i].token);
+      } else {
+        console.error(
+          `Push to user ${userId} (${tokens[i].platform}) failed: ${code} ${res.error?.message}`,
+        );
       }
     });
 

@@ -13,6 +13,7 @@ import {
   fallbackConditions,
   normalizeSearchTerm,
 } from "./utils/searchText";
+import { availableNowCondition } from "./utils/businessHours";
 
 // How it searches (both artisans and services):
 //  1. $text query on the text index (fast, any word order, stemming:
@@ -45,7 +46,8 @@ export class searchRepositoryImpls implements searchRepository {
       base.location = { $regex: escapeRegex(filters.location), $options: "i" };
     }
     if (filters.rating) base.rating = { $gte: Number(filters.rating) };
-    if (filters.isAvailableNow) appendAvailabilityQuery(base);
+    // Under $and: the keyword search below adds its own top-level $or
+    if (filters.isAvailableNow) base.$and = [availableNowCondition()];
 
     let result: PaginatedResult<any>;
 
@@ -249,109 +251,4 @@ export class searchRepositoryImpls implements searchRepository {
       /* ignore */
     }
   }
-}
-
-// Helper for "isAvailableNow" — adds today's opening-hours condition to q
-function appendAvailabilityQuery(q: any) {
-  const now = new Date();
-  const currentDay = now
-    .toLocaleString("en-US", { weekday: "long" })
-    .toLowerCase();
-  const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
-  const currentTime = currentHour * 100 + currentMinute;
-
-  // Only match artisans who are open today
-  q[`businessHours._schedule.${currentDay}.open`] = { $ne: "closed" };
-  q[`businessHours._schedule.${currentDay}.close`] = { $ne: "closed" };
-
-  // Use $split instead of $replaceAll to parse "HH:MM" time strings
-  // $split("09:00", ":") → ["09", "00"]
-  // then convert to number: 09 * 100 + 00 = 900
-  q.$expr = {
-    $and: [
-      // open time <= currentTime
-      {
-        $lte: [
-          {
-            $add: [
-              {
-                $multiply: [
-                  {
-                    $toInt: {
-                      $arrayElemAt: [
-                        {
-                          $split: [
-                            `$businessHours._schedule.${currentDay}.open`,
-                            ":",
-                          ],
-                        },
-                        0,
-                      ],
-                    },
-                  },
-                  100,
-                ],
-              },
-              {
-                $toInt: {
-                  $arrayElemAt: [
-                    {
-                      $split: [
-                        `$businessHours._schedule.${currentDay}.open`,
-                        ":",
-                      ],
-                    },
-                    1,
-                  ],
-                },
-              },
-            ],
-          },
-          currentTime,
-        ],
-      },
-      // close time >= currentTime
-      {
-        $gte: [
-          {
-            $add: [
-              {
-                $multiply: [
-                  {
-                    $toInt: {
-                      $arrayElemAt: [
-                        {
-                          $split: [
-                            `$businessHours._schedule.${currentDay}.close`,
-                            ":",
-                          ],
-                        },
-                        0,
-                      ],
-                    },
-                  },
-                  100,
-                ],
-              },
-              {
-                $toInt: {
-                  $arrayElemAt: [
-                    {
-                      $split: [
-                        `$businessHours._schedule.${currentDay}.close`,
-                        ":",
-                      ],
-                    },
-                    1,
-                  ],
-                },
-              },
-            ],
-          },
-          currentTime,
-        ],
-      },
-    ],
-  };
 }

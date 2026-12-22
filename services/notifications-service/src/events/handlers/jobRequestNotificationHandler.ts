@@ -1,5 +1,5 @@
 import { NotificationService } from "../../application/services/notificationService";
-import { PushNotificationService } from "../../infrastructure/push/pushNotificationService";
+import { UserNotifier } from "../../application/services/userNotifier";
 
 // Notifications for the mobile request → quote → booking flow and chat.
 // Events come from order-management on "order_events" (see
@@ -9,7 +9,11 @@ import { PushNotificationService } from "../../infrastructure/push/pushNotificat
 const naira = (amount: number) => `₦${Number(amount).toLocaleString("en-NG")}`;
 
 export class JobRequestNotificationHandler {
-  constructor(private notificationService: NotificationService) {}
+  private notifier: UserNotifier;
+
+  constructor(notificationService: NotificationService) {
+    this.notifier = new UserNotifier(notificationService);
+  }
 
   // Returns true if it handled the event
   async handle(evt: any): Promise<boolean> {
@@ -132,29 +136,20 @@ export class JobRequestNotificationHandler {
     );
   }
 
-  // In-app notification (+ push unless withPush=false)
+  // In-app notification (+ push unless withPush=false). Never throws.
   private async notify(
     userId: string,
     type: string,
     title: string,
     message: string,
-    data: Record<string, string>,
+    link: Record<string, string | undefined>,
     withPush = true,
   ) {
-    try {
-      await this.notificationService.createNotification({ userId, type, title, message, data });
-    } catch (error: any) {
-      console.error(`In-app notification ${type} failed for ${userId}:`, error.message);
-    }
-    if (withPush) await this.push(userId, title, message, data);
+    await this.notifier.notify({ userId, type, title, message, link, push: withPush });
   }
 
-  // Push failures (no Firebase config, no device) must never break anything
+  // Push only. Never throws.
   private async push(userId: string, title: string, body: string, data: Record<string, string>) {
-    try {
-      await PushNotificationService.sendToUser(userId, { title, body }, data);
-    } catch (error: any) {
-      console.error(`Push to ${userId} failed:`, error.message);
-    }
+    await this.notifier.push(userId, title, body, data);
   }
 }

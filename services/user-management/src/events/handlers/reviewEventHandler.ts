@@ -63,30 +63,14 @@ export class ReviewEventsHandler {
     }
   }
 
-  /** 2️⃣ final rating update after review is published */
+  // The artisan rating is now saved by review-and-feedback itself
+  // (PATCH /api/admin/artisan/:artisanId/rating, internal key) right after a
+  // review is published or deleted, from ALL published reviews.
+  // Recalculating here read only the first page (20) of the review list and
+  // overwrote the correct value, so this only logs now.
   private async handleReviewPublished(event: ReviewPublishedEvent) {
-    try {
-      const { average, count } =
-        await this.ratingCalculator.calculateAverageArtisanRating(
-          event.payload.artisanId,
-        );
-
-      await this.userRepository.updateRating(
-        event.payload.artisanId,
-        average,
-        count,
-      );
-
-      await this.eventBus.publish(
-        "event_acks",
-        new EventAck(event.payload.reviewId, "processed", "user-management"),
-      );
-      console.log("Artisan rating updated");
-    } catch (e: any) {
-      await this.eventBus.publish(
-        "event_acks",
-        new EventAck(e.payload.reviewId, "failed", "user-management"),
-      );
-    }
+    console.log(
+      `User-Management: review ${event.payload.reviewId} published for artisan ${event.payload.artisanId}`,
+    );
   }
 }

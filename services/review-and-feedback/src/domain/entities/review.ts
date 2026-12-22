@@ -153,17 +153,18 @@ export class Review {
     );
   }
 
+  // newFeedback undefined = keep the comment; Feedback("") = remove it
   updateContent(
-    newComment?: string,
+    newFeedback?: Feedback,
     newArtisanRating?: Rating,
     newServiceRating?: Rating
   ): void {
     if (this._status !== "published") {
-      throw new BadRequestError("Only published reviews can be updtaed");
+      throw new BadRequestError("Only published reviews can be updated");
     }
 
-    if (newComment) {
-      this._feedback = new Feedback(newComment);
+    if (newFeedback) {
+      this._feedback = newFeedback;
     }
     if (newArtisanRating) {
       this._artisanRating = newArtisanRating;

@@ -32,7 +32,13 @@ export class OrderManagementClient {
         isCompleted: order.status === "COMPLETED",
       };
     } catch (error: any) {
-      if (error.response?.status === 404) {
+      // order-management answers 400 "Order not found" for an unknown order
+      // or one this user is not part of
+      if (
+        error.response?.status === 400 ||
+        error.response?.status === 403 ||
+        (error.response?.status === 404 || error.message === "Resource not found")
+      ) {
         return { exists: false };
       }
       throw new Error(`Failed to fetch order: ${error.message}`);

@@ -1,13 +1,15 @@
 import { Request, Response } from "express";
 import { ServiceService } from "../../application/services/serviceService";
-import { BadRequestError } from "@fixserv-colauncha/shared";
+import { BadRequestError, RedisEventBus } from "@fixserv-colauncha/shared";
 import { ServiceRepositoryImpl } from "../../infrastructure/serviceRepositoryImpl";
 import { serviceToJson } from "../../infrastructure/persistence/serviceMapper";
 import { PriceInsightsService } from "../../application/services/priceInsightsService";
 import { ArtisanRatesRepositoryImpl } from "../../infrastructure/artisanRatesRepositoryImpl";
+import { ServiceRatedEvent } from "../../events/serviceRatedEvent";
 
 export class ServiceController {
   private serviceRepository = new ServiceRepositoryImpl();
+  private eventBus = RedisEventBus.instance(process.env.REDIS_URL);
   constructor(
     private serviceService: ServiceService,
     private insights: PriceInsightsService = new PriceInsightsService(
@@ -258,6 +260,21 @@ export class ServiceController {
       }
 
       await this.serviceRepository.updateRating(serviceId, rating, reviewCount);
+
+      // search-and-discovery and order-management keep a copy of the rating.
+      // Non-fatal: the rating is already saved here.
+      try {
+        await this.eventBus.publish(
+          "service_events",
+          new ServiceRatedEvent({
+            serviceId,
+            newRating: Number(rating),
+            reviewCount: Number(reviewCount),
+          }),
+        );
+      } catch (eventError: any) {
+        console.error("Failed to publish ServiceRatedEvent:", eventError.message);
+      }
 
       console.log(
         `✅ Service ${serviceId} rating updated to ${rating} (${reviewCount} reviews)`,

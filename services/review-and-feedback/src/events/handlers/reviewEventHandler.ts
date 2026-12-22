@@ -19,19 +19,13 @@ export class ReviewEventsHandler {
     private reviewRepository?: ReviewRepository,
   ) {}
 
+  // Ratings are no longer recalculated here. This ran on ReviewCreated,
+  // BEFORE the review was published, so it saved an average that left the
+  // new review out (and raced with the correct update). ReviewService now
+  // writes the ratings itself after a review is published or deleted
+  // (ReviewService.syncRatings).
   async setupSubscriptions() {
-    const sub = await this.eventBus.subscribe(
-      "review_events",
-      async (event: ReviewCreatedEvent | ReviewUpdatedEvent) => {
-        if (
-          event.eventName === "ReviewCreated" ||
-          event.eventName === "ReviewUpdated"
-        ) {
-          await this.onReviewEvent(event);
-        }
-      },
-    );
-    this.subscriptions.push(sub);
+    // nothing to subscribe to
   }
 
   async cleanup() {

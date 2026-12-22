@@ -19,6 +19,26 @@ export class reviewAndFeedbackRepositoryImpls implements ReviewRepository {
     await this.invalidateCaches(review);
   }
 
+  async findByOrderId(orderId: string): Promise<Review | null> {
+    const doc = await ReviewModel.findOne({ orderId }, this.projection).lean();
+    return doc ? this.toDomain(doc) : null;
+  }
+
+  // Average + count over ALL published reviews (no page limit, no cache).
+  // This is the number shown on the artisan profile / service.
+  async ratingSummary(
+    by: "artisanId" | "serviceId",
+    id: string,
+  ): Promise<{ average: number; count: number }> {
+    const field = by === "artisanId" ? "$artisanRating.value" : "$serviceRating.value";
+    const [res] = await ReviewModel.aggregate([
+      { $match: { [by]: id, status: "published" } },
+      { $group: { _id: null, avg: { $avg: field }, count: { $sum: 1 } } },
+    ]);
+    if (!res || !res.count) return { average: 0, count: 0 };
+    return { average: parseFloat(res.avg.toFixed(1)), count: res.count };
+  }
+
   async findAll(page?: number, limit?: number): Promise<Review[]> {
     return this.query({}, { page, limit });
   }
@@ -226,29 +246,17 @@ export class reviewAndFeedbackRepositoryImpls implements ReviewRepository {
     };
     const rawArtisanRating = doc.artisanRating ?? {};
     const rawServiceRating = doc.serviceRating ?? {};
-    const feedback = new Feedback(rawFeedback.comment);
-    rawFeedback.moderationNotes.forEach((note: string) =>
+    const feedback = new Feedback(
+      typeof rawFeedback.comment === "string" ? rawFeedback.comment.slice(0, 500) : "",
+    );
+    (rawFeedback.moderationNotes ?? []).forEach((note: string) =>
       feedback.addModerationNote(note),
     );
-    rawFeedback.attachments.forEach((attachment: string) =>
+    (rawFeedback.attachments ?? []).forEach((attachment: string) =>
       feedback.addAttachment(attachment),
     );
-    const artisanRating = new Rating(
-      typeof rawArtisanRating.value === "number" &&
-        rawArtisanRating.value >= 1 &&
-        rawArtisanRating.value <= 5
-        ? rawArtisanRating.value
-        : 1,
-      rawArtisanRating.dimensions ?? [],
-    );
-    const serviceRating = new Rating(
-      typeof rawServiceRating.value === "number" &&
-        rawServiceRating.value >= 1 &&
-        rawServiceRating.value <= 5
-        ? rawServiceRating.value
-        : 1,
-      rawServiceRating.dimensions ?? [],
-    );
+    const artisanRating = Rating.fromStored(rawArtisanRating.value, rawArtisanRating.dimensions);
+    const serviceRating = Rating.fromStored(rawServiceRating.value, rawServiceRating.dimensions);
     return new Review(
       doc._id,
       doc.orderId,
@@ -347,8 +355,8 @@ export class reviewAndFeedbackRepositoryImpls implements ReviewRepository {
       dto.clientId,
       dto.serviceId,
       new Feedback(dto.comment),
-      new Rating(dto.artisanRating, dto.ratingDimensions),
-      new Rating(dto.serviceRating, dto.ratingDimensions),
+      Rating.fromStored(dto.artisanRating, dto.ratingDimensions),
+      Rating.fromStored(dto.serviceRating, dto.ratingDimensions),
       dto.status as any,
       new Date(dto.date),
     );
